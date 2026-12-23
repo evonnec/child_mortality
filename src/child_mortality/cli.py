@@ -216,12 +216,13 @@ def read_generic(
 ) -> pl.LazyFrame:
     """Read a CSV as String columns, except the measures and weight; ``null_values`` are null.
 
-    A measure, and a weight, is Int64 if every value in the column is written as a whole number
-    (digits, with an optional sign), otherwise Float64.
+    Without a weight, a measure is Int64 if every value in the column is written as a whole number
+    (digits, with an optional sign), otherwise Float64. With one, all three are Float64, the type
+    of the weighted sums.
 
     Raises:
-        ValueError: as ``read_strings``, or if a measure is text that is no number, or such a
-            whole number does not fit in an Int64.
+        ValueError: as ``read_strings``, or if a measure or the weight is text that is no number,
+            or without a weight, such a whole number does not fit in an Int64.
     """
     frame = read_strings(path, null_values)
     names = frame.collect_schema().names()
@@ -229,12 +230,18 @@ def read_generic(
     # the same column may be named twice
     measures = dict.fromkeys((numerator, denominator, *weights))
     return frame.with_columns(
-        column(m).cast(_measure_type(frame, m) if m in names else pl.Float64) for m in measures
+        column(m).cast(
+            _measure_type(frame, m, weighted=weight is not None) if m in names else pl.Float64
+        )
+        for m in measures
     )
 
 
-def _measure_type(frame: pl.LazyFrame, name: str) -> type[pl.DataType]:
-    """Int64 or Float64, decided from every value of the String column ``name``."""
+def _measure_type(frame: pl.LazyFrame, name: str, *, weighted: bool) -> type[pl.DataType]:
+    """Int64 or Float64, decided from every value of the String column ``name``.
+
+    Always Float64 if ``weighted``: the sums are floats then, so no whole number is too large.
+    """
     text = column(name)
     whole = text.str.contains(r"^[+-]?[0-9]+$")
     checks = frame.select(
@@ -244,7 +251,7 @@ def _measure_type(frame: pl.LazyFrame, name: str) -> type[pl.DataType]:
     )
     integers, value, row = checks.collect().row(0)
     check_number(name, value, row)
-    if not integers:
+    if weighted or not integers:
         return pl.Float64
     # Float64 would round such a number without a word
     too_large = text.is_not_null() & text.cast(pl.Int64, strict=False).is_null()

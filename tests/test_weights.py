@@ -243,6 +243,23 @@ def test_cli_weight_column(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert "column 'w' has '-', which is not a number" in capsys.readouterr().err
 
 
+def test_cli_weighted_numbers_may_pass_int64(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As in the library: the sums are floats, so a large whole number is no error."""
+    big = str(2**64)
+    path = write_text(
+        tmp_path / "w.csv", csv_text(("g", "num", "den", "w"), [("a", big, "1", "1")])
+    )
+    argv = ["ratio-cube", str(path), "-d", "g"]
+    assert main([*argv, "--numerator", "num", "--denominator", "den", "--weight", "w"]) == 0
+    assert float(capsys.readouterr().out.splitlines()[1].split(",")[5]) == 2.0**64
+    assert main([*argv, "--numerator", "w", "--denominator", "den", "--weight", "num"]) == 0
+    assert float(capsys.readouterr().out.splitlines()[1].split(",")[4]) == 2.0**64
+    assert main([*argv, "--numerator", "num", "--denominator", "den"]) == 2
+    assert "outside the Int64 range" in capsys.readouterr().err
+
+
 # --- the survey files' weight ------------------------------------------------------------------
 
 
