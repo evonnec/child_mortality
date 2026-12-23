@@ -115,14 +115,25 @@ def _null_tokens(null_values: Sequence[str]) -> tuple[str, ...]:
 
 
 def _parse(source: str | bytes, null_values: tuple[str, ...]) -> pl.DataFrame:
-    return pl.scan_csv(
+    # polars compares a token with the field as written, where a quote inside it is doubled
+    quoting = [token for token in null_values if '"' in token]
+    frame = pl.scan_csv(
         source,
         infer_schema=False,
-        null_values=list(null_values),
+        null_values=[token for token in null_values if token not in quoting],
         # polars reads an unquoted empty field as null unless told otherwise, listed or not
         empty_string_is_null="" in null_values,
         glob=False,  # "data[1].csv" is a file name, not a pattern matching "data1.csv"
     ).collect()
+    if quoting:
+        frame = frame.with_columns(_without(name, quoting) for name in frame.columns)
+    return frame
+
+
+def _without(name: str, tokens: Sequence[str]) -> pl.Expr:
+    """The String column ``name`` with the values in ``tokens`` as null."""
+    text = column(name)
+    return pl.when(~text.is_in(tokens)).then(text).alias(name)
 
 
 def _check_last_field(name: str, null_values: tuple[str, ...]) -> None:
@@ -190,11 +201,7 @@ def _scan(path: StrPath, null_values: Sequence[str]) -> pl.LazyFrame:
     """Read a survey CSV as String columns, without its unnamed leading pandas index."""
     frame = read_strings(path, null_values).select(pl.exclude(""))
     names = frame.collect_schema().names()
-    return frame.with_columns(
-        pl.when(~pl.col(name).is_in(NA_VALUES)).then(pl.col(name)).alias(name)
-        for name in _IDENTIFIERS
-        if name in names
-    )
+    return frame.with_columns(_without(name, NA_VALUES) for name in _IDENTIFIERS if name in names)
 
 
 def not_a_number(name: str) -> tuple[pl.Expr, pl.Expr]:

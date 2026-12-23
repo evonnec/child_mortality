@@ -200,6 +200,17 @@ def test_a_quoted_token_is_null_too(tmp_path: Path) -> None:
     assert frame["region"].to_list() == [None]
 
 
+@pytest.mark.parametrize("token", ['"', '""', 'say "NA"', "a,b", "a\nb", " NA", "é"])
+def test_a_token_is_compared_with_the_value_and_not_with_its_quoting(
+    tmp_path: Path, token: str
+) -> None:
+    values = ['"', '""', '""""', 'say "NA"', 'say ""NA""', "a,b", "a\nb", " NA", "NA", "é"]
+    rows = [(value, "10", "1") for value in values]
+    path = write_text(tmp_path / "s.csv", csv_text(("^region$", "orders", "refunds"), rows))
+    frame = read_generic(path, "refunds", "orders", null_values=[token]).collect()
+    assert frame["^region$"].to_list() == [None if v == token else v for v in values]
+
+
 @pytest.mark.parametrize(
     ("value", "tokens", "found"),
     [("NA", [""], "has 'NA'"), ("", ["NA"], "has an empty field"), ("-", ["NA"], "has '-'")],
