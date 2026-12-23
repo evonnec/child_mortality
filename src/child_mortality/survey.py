@@ -237,7 +237,8 @@ def check_number(name: str, value: str | None, row: int | None) -> None:
     found, token = ("an empty field", '""') if not value else (repr(value), "it")
     raise ValueError(
         f"column {name!r} has {found}, which is not a number (first at row {row}); clean the"
-        f" file, or list {token} in null_values (CLI: --null-value) if it means missing"
+        f" file, or if it means missing list {token} in null_values (CLI: --null-value), together"
+        " with the file's other null tokens"
     )
 
 

@@ -218,12 +218,14 @@ names the texts that mean missing instead, and replaces the default:
 
 A token is the whole field, matched with its case, quoted or not. An empty field, written as
 nothing or as `""`, is missing only if `""` is one of the tokens; otherwise it is the empty string,
-and so are the fields a short row leaves out. The same tokens apply to every column (for
-identifiers, see the last point):
+and so are the fields a short row leaves out. On the command line a token that starts with `-`, and
+is neither `-` nor a number, needs an equals sign: `--null-value=--`. The same tokens apply to every
+column (for identifiers, see the last point):
 
 * In a dimension, a value that is not a token is a cell of its own and is not counted as a null by
-  `--report`. A column of numbers that holds one (`NA` kept, say) is ordered as strings, and it
-  cannot be binned.
+  `--report`. CSV output writes an empty string as `""` and a missing value as nothing; many CSV
+  readers do not tell them apart. A column of numbers that holds one (`NA` kept, say) is ordered as
+  strings, and it cannot be binned.
 * In a measure or a count column, anything that is neither a number nor a token is an error
   naming the column and the first row: an `NA` there stops the run once `NA` is not a token.
 * The join keys and `caseid` are identifiers, not categories: `NA` or an empty field in one is

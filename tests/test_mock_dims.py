@@ -161,6 +161,16 @@ def test_cli_custom_null_token(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert region_cells(capsys.readouterr().out) == {"NA": (1, 1.0), "": (1, 1.0)}
 
 
+def test_cli_token_of_dashes_and_the_two_empty_cells(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = csv_text(("region", "orders", "refunds"), [("--", "10", "1"), ("", "10", "2")])
+    path = write_text(tmp_path / "dashes.csv", text)
+    assert main(region_argv(path, "--null-value=--")) == 0
+    cells = capsys.readouterr().out.splitlines()[1:]
+    assert cells == ['1,region,"",1,2,10,0.2', "1,region,,1,1,10,0.1"]
+
+
 def test_read_generic_null_values_argument(tmp_path: Path) -> None:
     path = write_text(tmp_path / "na.csv", REGION_CSV)
     frame = read_generic(path, "refunds", "orders", null_values=[""]).collect()
@@ -230,6 +240,8 @@ def test_a_measure_that_is_no_longer_null_is_a_conversion_error(
     assert main(region_argv(path, *flags)) == 2
     (line,) = capsys.readouterr().err.splitlines()
     assert f"column 'refunds' {found}, which is not a number (first at row 2)" in line
+    # the flag replaces the default: alone, this token would turn NA and empty into categories
+    assert line.endswith("(CLI: --null-value), together with the file's other null tokens")
 
 
 def survey_pair(tmp_path: Path, women: Sequence[Sequence[str]]) -> tuple[Path, Path]:
