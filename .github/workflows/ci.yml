@@ -262,4 +262,4 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 35 # the longest a run can last, so a late PyPI approval still finds it
