@@ -232,7 +232,7 @@ One row per cell. Columns, in this order:
 | --- | --- | --- |
 | `cut_size` | Int64 | Number of dimensions in the cut. |
 | `cut` | String | The cut's dimension names joined with `\|`, in the order given in `dimensions`. |
-| one column per dimension | String | The cell's value (cast to String); null when the dimension is not in the cut. A null for a dimension that *is* in the cut means a missing value; `cut` disambiguates. |
+| one column per dimension | String | The cell's value, written as text; null when the dimension is not in the cut. A null for a dimension that *is* in the cut means a missing value; `cut` disambiguates. |
 | `rows` | Int64 | Input rows in the cell, without those left out by `null_measures` or `on_invalid`. |
 | `numerator` | Int64 or Float64 | Sum of the numerator over the rows counted in `rows` (see `null_measures`). |
 | `denominator` | Int64 or Float64 | Sum of the denominator over the rows counted in `rows` (see `null_measures`). |
@@ -255,7 +255,22 @@ float denominator that should cancel out but leaves about 1e-17 (0.1 + 0.2 - 0.3
 ratio.
 
 Ordering is deterministic: by `cut_size`, then cut in `itertools.combinations(dimensions, k)`
-order, then the cell's values ascending as strings with nulls last. An empty input, or
+order, then the cell's values ascending, nulls last. Values are grouped and ordered in their own
+type and written as text only in the output:
+
+* numbers numerically; `-0.0` and `0.0` are one cell, and `NaN` is one cell after the numbers;
+* an Enum in its declared order;
+* `false` before `true`; dates and times by time;
+* strings as strings, and so are Categorical values (a Categorical's own order depends on which
+  value was seen first).
+
+A CSV has only text. So in the CLI and in `cd_ceb_cube`, a dimension whose values are all plain
+integers or decimals (digits, with an optional sign and decimal point) is ordered by number:
+household size runs 1, 2, ... 24. Its text is kept as in the file, so `1`, `01` and `1.0` are three
+cells, ordered among themselves as strings (`01`, `1`, `1.0`). A String column of a frame you pass
+to `ratio_cube` is ordered as strings; cast it to a number or an Enum for another order.
+
+An empty input, or
 `min_rows` larger than the table, returns an empty frame with this schema.
 `ratio_cube(df, ..., min_rows=m)` equals `ratio_cube(df, ..., min_rows=1)` filtered to
 `rows >= m`, including row order: exactly for integer measures, and to floating-point tolerance for

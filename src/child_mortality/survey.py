@@ -26,6 +26,7 @@ from child_mortality.cube import (
     finest_grain,
     finite_check,
     log_row_report,
+    order_number_text,
     validate_inputs,
 )
 
@@ -303,6 +304,9 @@ def cd_ceb_cube(
     means; it is applied with ``null_measures``, to the same file. ``"error"`` (default) raises,
     ``"drop"`` leaves the woman out, ``"warn"`` keeps her values as they are.
 
+    The files are read as text, so a dimension whose values are all plain numbers (household size,
+    say) is ordered by number; the others are ordered as strings.
+
     ``numerator`` and ``denominator`` are Int64. Only a NaN or infinite count that ``"warn"`` keeps
     makes the sum that reads its column a Float64.
 
@@ -373,7 +377,7 @@ def iter_cd_ceb_cube(
     )
     unmatched = _check_matches(everyone, households, require_match)
     dims = tuple(dimensions)
-    finest = finest_grain(joined, dims, NUMERATOR, DENOMINATOR)
+    finest = finest_grain(order_number_text(joined, dims), dims, NUMERATOR, DENOMINATOR)
     if logger.isEnabledFor(logging.INFO):
         _log_report(everyone, households, unmatched, counts, finest, dims)
     return cube_blocks(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))

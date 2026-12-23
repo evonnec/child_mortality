@@ -69,12 +69,25 @@ def render_value(value: object) -> str | None:
             raise TypeError(f"no rendering rule for {type(value).__name__}")
 
 
-def _sort_key(values: Sequence[object]) -> tuple[tuple[bool, str], ...]:
-    """The order of cells, given their raw values: by rendered text, missing last.
+def _sort_key(
+    values: Sequence[object], orders: Sequence[Sequence[str] | None]
+) -> tuple[tuple[int, Any], ...]:
+    """The order of cells, given their raw values: ascending, then NaN, then missing.
 
-    The rule lives here only. An Enum value arrives as str, without its declared position.
+    The rule lives here only. An Enum value arrives as str, so its dimension's declared categories
+    are passed in ``orders`` (None for every other dimension).
     """
-    return tuple((v is None, render_value(v) or "") for v in values)
+
+    def one(value: Any, order: Sequence[str] | None) -> tuple[int, Any]:
+        if value is None:
+            return 2, 0
+        if order is not None:
+            return 0, order.index(value)
+        if isinstance(value, float) and math.isnan(value):
+            return 1, 0
+        return 0, value
+
+    return tuple(one(v, o) for v, o in zip(values, orders, strict=True))
 
 
 def naive_cube(
@@ -86,6 +99,7 @@ def naive_cube(
     max_dims: int | None = None,
     min_rows: int = 1,
     null_measures: str = "error",
+    enum_orders: Mapping[str, Sequence[str]] | None = None,
 ) -> list[Row]:
     """Reference implementation: group every cut straight from the raw records.
 
@@ -93,6 +107,7 @@ def naive_cube(
 
     ``null_measures`` is the policy for a null numerator or denominator: "error" raises
     ValueError, "drop" skips the whole record, "zero" counts the null as 0 on its own side.
+    ``enum_orders`` gives the categories, in declared order, of each Enum dimension.
 
     Returns tuples shaped like ``ratio_cube(...).rows()``.
     """
@@ -122,7 +137,8 @@ def naive_cube(
                 acc[0] += 1
                 acc[1] += rec[numerator]
                 acc[2] += rec[denominator]
-            for key in sorted(cells, key=_sort_key):
+            orders = [(enum_orders or {}).get(d) for d in cut]
+            for key in sorted(cells, key=lambda k: _sort_key(k, orders)):
                 rows, num, den = cells[key]
                 if rows < min_rows:
                     continue

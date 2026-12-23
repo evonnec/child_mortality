@@ -122,7 +122,14 @@ def test_cd_ceb_by_age_group_matches_stdlib_csv(cube3: pl.DataFrame) -> None:
 
 
 def test_max_dims_3_equals_oracle(joined: pl.DataFrame, cube3: pl.DataFrame) -> None:
-    expected = naive_cube(joined.to_dicts(), DIMENSIONS, NUMERATOR, DENOMINATOR, max_dims=3)
+    # The dimensions of plain numbers are read as text and ordered by number: the oracle gets ints.
+    numbers = [
+        "Number of household members",
+        "Time to get to water source (minutes)",
+        "Age of head of household",
+    ]
+    records = joined.with_columns(pl.col(numbers).cast(pl.Int64)).to_dicts()
+    expected = naive_cube(records, DIMENSIONS, NUMERATOR, DENOMINATOR, max_dims=3)
     assert_matches_oracle(cube3.rows(), expected)
 
 

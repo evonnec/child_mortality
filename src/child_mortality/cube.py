@@ -32,6 +32,8 @@ _MEASURES = ("rows", "numerator", "denominator")
 # Rows of the source in a rolled-up cell; the separator keeps it apart from every dimension name.
 _GROUPS = f"{CUT_SEPARATOR}groups"
 _NOT_FINITE = "is NaN or infinite"
+# Text that reads as a plain integer or decimal: digits, with an optional sign and point.
+_PLAIN_NUMBER = r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$"
 # Integer measures are summed as Int64, and polars wraps a sum that passes it without a word.
 _INT64_MAX = 2**63 - 1
 # Seconds between the running lines of a long walk.
@@ -174,6 +176,12 @@ def ratio_cube(
     missing value), ``rows``, ``numerator``, ``denominator`` and ``ratio`` (null when the
     denominator is exactly 0). Rows are ordered by cut size, then cut, then cell values (nulls
     last).
+
+    Values are grouped and ordered in their own dtype and written as text only in the output:
+    numbers numerically (-0.0 and 0.0 are one cell; NaN is one cell, after the numbers), an Enum in
+    its declared order, False before True, dates and times by time, and strings and Categorical
+    values as strings (a Categorical's own order depends on how its values were first seen). A
+    String column of numbers is ordered as strings.
 
     An integer measure (signed or unsigned, any width) is summed exactly, as Int64; any other
     numeric measure (Float, Decimal) as Float64, so its sums can differ in the last digits between
@@ -565,9 +573,9 @@ def finest_grain(data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str
         column(name).cast(pl.Int64 if schema[name].is_integer() else pl.Float64).alias(alias)
         for name, alias in ((numerator, "numerator"), (denominator, "denominator"))
     ]
-    return (
+    finest = (
         data.select(
-            *[column(d).cast(pl.String) for d in dims],
+            *[_key(d, schema[d]) for d in dims],
             *measures,
         )
         .group_by(_keys(dims))
@@ -578,6 +586,54 @@ def finest_grain(data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str
         )
         .collect()
     )
+    # A value that cannot be written as text fails here, not when its block is asked for.
+    finest.select(_text(d, finest.schema[d]) for d in dims if finest.schema[d] != pl.String)
+    return finest
+
+
+def _key(name: str, dtype: pl.DataType) -> pl.Expr:
+    """The dimension ``name`` as it is grouped and sorted."""
+    if dtype == pl.Categorical:  # its physical order depends on what was seen first
+        return column(name).cast(pl.String)
+    if dtype.is_float():
+        # -0.0 becomes 0.0, or a cell could be written as either; adding 0.0 does not always do it
+        value = column(name)
+        return pl.when(value == 0).then(0.0).otherwise(value).alias(name)
+    return column(name)
+
+
+def _text(name: str, dtype: pl.DataType) -> pl.Expr:
+    """The column ``name`` as the output writes it."""
+    if dtype == pl.Time:  # a cast drops the fraction of a second, so two cells would look alike
+        return column(name).dt.to_string("%H:%M:%S%.f")
+    return column(name).cast(pl.String)
+
+
+def order_number_text(data: pl.LazyFrame, names: Sequence[str]) -> pl.LazyFrame:
+    """Make each String column in ``names`` that holds only plain numbers sort by number.
+
+    For CSV input, where every column is read as a String. Such a column becomes an Enum of its own
+    texts, so no text changes and different texts ("1", "01", "1.0") stay different values; equal
+    numbers are ordered by their text. Every value of the column decides. Names that are not String
+    columns of ``data`` are left alone.
+    """
+    schema = data.collect_schema()
+    texts = [name for name in dict.fromkeys(names) if schema.get(name) == pl.String]
+    if not texts:
+        return data
+    # numbered, because polars reads a name such as "^a.*$" as a pattern wherever it names a column
+    distinct = data.select(
+        column(name).drop_nulls().unique().implode().alias(str(i)) for i, name in enumerate(texts)
+    ).collect()
+    enums = []
+    for i, name in enumerate(texts):
+        values = distinct.get_column(str(i)).explode(empty_as_null=False)
+        if values.is_empty() or not values.str.contains(_PLAIN_NUMBER).all():
+            continue
+        frame = values.to_frame("text")
+        ordered = frame.sort(pl.col("text").cast(pl.Float64), "text")["text"]
+        enums.append(column(name).cast(pl.Enum(ordered)))
+    return data.with_columns(enums)
 
 
 def roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
@@ -665,7 +721,10 @@ def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
     return cells.select(
         pl.lit(len(cut), dtype=pl.Int64).alias("cut_size"),
         pl.lit(CUT_SEPARATOR.join(cut)).alias("cut"),
-        *[column(d) if d in cut else pl.lit(None, dtype=pl.String).alias(d) for d in dims],
+        *[
+            _text(d, cells.schema[d]) if d in cut else pl.lit(None, dtype=pl.String).alias(d)
+            for d in dims
+        ],
         pl.col("rows"),
         pl.col("numerator"),
         pl.col("denominator"),

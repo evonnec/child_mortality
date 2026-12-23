@@ -153,7 +153,7 @@ def test_non_string_dimensions_are_cast_to_string() -> None:
     df = pl.DataFrame({"k": [10, 9, 10], "flag": [True, False, True], "n": [1, 1, 1], "d": [2] * 3})
     cube = ratio_cube(df, ["k", "flag"], "n", "d", max_dims=1)
     assert cube.schema["k"] == pl.String
-    assert cube.filter(cut="k")["k"].to_list() == ["10", "9"]  # string order, not numeric
+    assert cube.filter(cut="k")["k"].to_list() == ["9", "10"]  # numeric order, not string
     assert cube.filter(cut="flag")["flag"].to_list() == ["false", "true"]
 
 

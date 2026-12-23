@@ -25,6 +25,7 @@ from child_mortality.cube import (
     column,
     iter_ratio_cube,
     or_empty,
+    order_number_text,
 )
 from child_mortality.survey import DIMENSIONS, iter_cd_ceb_cube, read_strings
 
@@ -376,8 +377,9 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
     else:
         # Too many cuts can be told from the arguments, so say so before reading the file.
         check_limits(args.dimensions, args.max_dims, args.min_rows, args.max_cuts, args.max_cells)
+        frame = read_generic(args.input, args.numerator, args.denominator)
         blocks = iter_ratio_cube(
-            read_generic(args.input, args.numerator, args.denominator),
+            order_number_text(frame, args.dimensions),
             args.dimensions,
             args.numerator,
             args.denominator,
