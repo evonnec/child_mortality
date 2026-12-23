@@ -276,8 +276,17 @@ def test_identifiers_are_missing_when_empty_or_na_whatever_the_tokens(
     assert "duplicate women ids: 0" in caplog.messages
 
 
-@pytest.mark.parametrize("bad", ["NA", ["NA", 1]])
+@pytest.mark.parametrize("bad", ["NA", ["NA", 1], None, {"region": "NA"}])
 def test_null_values_must_be_a_sequence_of_strings(tmp_path: Path, bad: Any) -> None:
     path = write_text(tmp_path / "na.csv", REGION_CSV)
     with pytest.raises(ValueError, match="null_values must be a sequence of strings"):
         read_generic(path, "refunds", "orders", null_values=bad)
+
+
+def test_a_null_token_that_is_not_unicode_is_one_line_and_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = write_text(tmp_path / "na.csv", REGION_CSV)
+    assert main(region_argv(path, "--null-value", "\udce9")) == 2  # a Latin-1 e with an accent
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line == "child-mortality: error: null value '\\udce9' is not valid UTF-8"

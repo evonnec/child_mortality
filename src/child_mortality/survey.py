@@ -7,7 +7,7 @@ import itertools
 import logging
 import os
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 lazy import polars as pl
@@ -105,11 +105,15 @@ def _null_tokens(null_values: Sequence[str]) -> tuple[str, ...]:
     """``null_values`` as a tuple, read once: it may be needed for two files.
 
     Raises:
-        ValueError: if it is a single string, or holds anything but strings.
+        ValueError: if it is a single string or a mapping (polars' own ``null_values`` may be one,
+            by column), or holds anything but strings of valid Unicode.
     """
-    if not isinstance(null_values, str):
+    if isinstance(null_values, Iterable) and not isinstance(null_values, (str, Mapping)):
         tokens = tuple(null_values)
         if all(isinstance(token, str) for token in tokens):
+            for token in tokens:  # an argument in another encoding reaches Python as surrogates
+                if token.encode(errors="ignore").decode() != token:
+                    raise ValueError(f"null value {token!r} is not valid UTF-8")
             return tokens
     raise ValueError(f"null_values must be a sequence of strings, got {null_values!r}")
 
