@@ -221,8 +221,8 @@ cube = cd_ceb_cube(
 )
 ```
 
-This gives 6 cells: `[0, 1)` (on premises), `[1, 15)`, `[15, 30)`, `[30, 60)`, `>= 60` and the
-missing value.
+This gives 6 cells: `[0, 1)` (the code for water on premises, see [Data](#data)), `[1, 15)`,
+`[15, 30)`, `[30, 60)`, `>= 60` and the missing value.
 
 With edges `a, b, ..., z` the intervals are `< a`, `[a, b)`, ..., `>= z`: each includes its lower
 edge and not its upper one. They are ordered as intervals, and only those with rows appear. A null
@@ -234,7 +234,7 @@ Suggested edges for the survey:
 
 | Dimension | Edges | Cells |
 | --- | --- | --- |
-| `Time to get to water source (minutes)` | `0,1,15,30,60` | on premises, then up to 15, 30, 60 minutes and longer |
+| `Time to get to water source (minutes)` | `0,1,15,30,60` | 0 (on premises), under 15, 30 and 60 minutes, 60 or longer |
 | `Age of head of household` | `25,35,45,55,65` | under 25, ten-year groups, 65 and over |
 | `Number of household members` | `4,7,10` | 1-3, 4-6, 7-9, 10 or more |
 
@@ -313,8 +313,7 @@ household size runs 1, 2, ... 24. Its text is kept as in the file, so `1`, `01` 
 cells, ordered among themselves as strings (`01`, `1`, `1.0`). A String column of a frame you pass
 to `ratio_cube` is ordered as strings; cast it to a number or an Enum for another order.
 
-An empty input, or
-`min_rows` larger than the table, returns an empty frame with this schema.
+An empty input, or `min_rows` larger than the table, returns an empty frame with this schema.
 `ratio_cube(df, ..., min_rows=m)` equals `ratio_cube(df, ..., min_rows=1)` filtered to
 `rows >= m`, including row order: exactly for integer measures, and to floating-point tolerance for
 float ones.
@@ -409,9 +408,11 @@ version; read the ratios (output size, memory) rather than the seconds.
 
 Two conventions in these files matter when reading a cube:
 
-* `Time to get to water source (minutes)` is 0 for water on premises, not for a measured trip of no
-  minutes: every household with water piped into the dwelling (69), piped to the yard or plot (130)
-  or from rainwater (50) has 0.
+* `Time to get to water source (minutes)` is 0 for water on premises, so a 0 is not simply a very
+  short trip: every household with water piped into the dwelling (69), piped to the yard or plot
+  (130) or from rainwater (50) has 0. They are 249 of the 636 households with 0. The others use
+  another source, most often a protected well (209), and the file does not say whether it is on
+  premises as well. Keep 0 in a bin of its own.
 * `Age of head of household` runs from 15 to 95. 95 looks like a top code, "95 or older".
 
 These are the DHS Program model dataset (a public teaching dataset with a synthetic country code,
