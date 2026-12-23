@@ -89,8 +89,9 @@ class Tally:
                     " (--max-dims) or raise max_cuts (--max-cuts)"
                 )
             if self.max_cells is not None and self.cells > self.max_cells:
+                cuts = "1 cut" if self.cuts == 1 else f"{self.cuts:,} cuts"
                 raise ValueError(
-                    f"stopped at {self.cells:,} cells after {self.cuts:,} cuts, more than"
+                    f"stopped at {self.cells:,} cells after {cuts}, more than"
                     f" max_cells={self.max_cells:,}; raise min_rows (--min-rows), lower max_dims"
                     " (--max-dims) or raise max_cells (--max-cells)"
                 )
@@ -273,11 +274,12 @@ def check_limits(
     """Check the two limits, and refuse from the arguments alone a cube with too many cuts.
 
     Only with ``min_rows == 1`` is the number of cuts known in advance. It needs no data, so it
-    can be called before any is read; arguments that are wrong in themselves are left to
-    ``validate_inputs``.
+    can be called before any is read. Repeated dimensions and values out of range have no number of
+    cuts: they are left to ``validate_inputs``, which names them.
 
     Raises:
-        ValueError: if a limit is not a positive integer or None, or the cuts exceed ``max_cuts``.
+        ValueError: if a limit is not a positive integer or None, ``max_dims`` or ``min_rows`` is
+            not an integer, or the cuts exceed ``max_cuts``.
     """
     for name, limit in (("max_cuts", max_cuts), ("max_cells", max_cells)):
         if limit is not None:

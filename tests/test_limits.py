@@ -10,6 +10,7 @@ import pytest
 
 from child_mortality import cd_ceb_cube, ratio_cube
 from child_mortality.cli import build_parser, main
+from child_mortality.survey import DIMENSIONS
 from conftest import DATA_DIR
 from mock_helpers import observe, run_cli, write_text
 
@@ -55,6 +56,18 @@ def test_a_cube_at_the_limits_is_returned_and_one_over_is_refused() -> None:
     assert work.rollup_calls == 2  # the third cut is never rolled up
 
 
+def test_a_cut_that_alone_passes_the_limit_is_not_sorted_or_formatted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_work(*_: object) -> pl.DataFrame:
+        raise AssertionError("the cut was sorted or formatted")
+
+    monkeypatch.setattr("child_mortality.cube.order_cells", no_work)
+    monkeypatch.setattr("child_mortality.cube.format_cells", no_work)
+    with pytest.raises(ValueError, match="stopped at 2 cells after 1 cut, more than max_cells=1;"):
+        cube(max_cells=1)
+
+
 def test_the_cut_count_follows_max_dims() -> None:
     assert cube(max_dims=1, max_cuts=2)["cut"].unique().len() == 2
     with pytest.raises(ValueError, match="max_dims=1 over 2 dimensions gives 2 cuts"):
@@ -79,7 +92,7 @@ def test_with_min_rows_the_walk_counts_the_kept_cuts() -> None:
 @pytest.mark.parametrize("name", ["max_cuts", "max_cells"])
 @pytest.mark.parametrize("value", [0, 1.5, True, "3"])
 def test_a_limit_is_a_positive_integer(name: str, value: Any) -> None:
-    with pytest.raises(ValueError, match=name):
+    with pytest.raises(ValueError, match=f"^{name} must be (an integer|at least 1), got "):
         cube(**{name: value})
 
 
@@ -98,6 +111,10 @@ def test_a_wrong_argument_is_reported_before_the_cut_count(
     arguments: dict[str, Any] = {"dimensions": DIMS, "max_cuts": 1, **kwargs}
     with pytest.raises(ValueError, match=match):
         ratio_cube(FRAME, numerator="num", denominator="den", **arguments)
+    # here the cuts are counted first, before the files are read
+    arguments["dimensions"] = [DIMENSIONS["ab".index(d)] for d in arguments["dimensions"]]
+    with pytest.raises(ValueError, match=match):
+        cd_ceb_cube(*SURVEY, **arguments)
 
 
 def test_too_many_cuts_are_refused_before_the_survey_files_are_read(tmp_path: Path) -> None:
@@ -112,6 +129,12 @@ def test_too_many_cuts_are_refused_before_the_cli_reads_its_file(
     argv = ["ratio-cube", str(tmp_path / "absent.csv"), "-d", "a", "--numerator", "num"]
     assert main([*argv, "--denominator", "den", "-d", "b", "--max-cuts", "2"]) == 2
     assert "gives 3 cuts" in capsys.readouterr().err
+
+
+def test_cli_max_cuts_reaches_the_walk(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run = run_cli([*small_csv(tmp_path), "--min-rows", "2", "--max-cuts", "1"], capsys)
+    assert (run.rc, run.out) == (2, "")
+    assert run.err.startswith("child-mortality: error: stopped at 2 cuts with a frequent cell")
 
 
 def test_survey_limits_reach_the_walk() -> None:
@@ -203,3 +226,19 @@ def test_each_flag_shows_only_its_own_lines(
     assert run.rc == 0
     labels = {line.split(": ")[1] for line in run.err.splitlines()}
     assert labels == {{"-v": "progress", "--report": "report"}[f] for f in flags}
+
+
+@pytest.mark.parametrize(("limit", "rc"), [("6", 0), ("5", 2)])
+def test_the_flags_leave_the_logger_as_it_was(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    limit: str,
+    rc: int,
+) -> None:
+    logger = logging.getLogger("child_mortality")
+    caplog.set_level(logging.ERROR, logger.name)  # a level the command line never sets itself
+    handlers = list(logger.handlers)
+    argv = [*small_csv(tmp_path), "-v", "--report", "--max-cells", limit]
+    assert run_cli(argv, capsys).rc == rc
+    assert (logger.level, logger.handlers) == (logging.ERROR, handlers)
