@@ -44,8 +44,37 @@ def write_indexed_csv(path: Path, header: Sequence[str], rows: Sequence[Sequence
     return write_csv(path, ("", *header), [(str(i + 1), *row) for i, row in enumerate(rows)])
 
 
-def _sort_key(values: Sequence[str | None]) -> tuple[tuple[bool, str], ...]:
-    return tuple((v is None, v or "") for v in values)
+def render_value(value: object) -> str | None:
+    """A dimension value as the cube's String column shows it, written out per type.
+
+    Enum and Categorical values arrive from ``to_dicts`` as str. Any other type raises, so a new
+    dtype needs its own rule here rather than whatever ``str()`` would print.
+    """
+    match value:
+        case None:
+            return None
+        case str():
+            return value
+        case bool():  # before int: bool is a subclass of it
+            return "true" if value else "false"
+        case int():
+            return f"{value:d}"
+        case float():
+            # Two decimals with trailing zeros trimmed to at least one: 10.0, 1.5, 0.25.
+            text = f"{value:.2f}"
+            assert float(text) == value, f"no rendering rule for {value!r}"
+            trimmed = text.rstrip("0")
+            return f"{trimmed}0" if trimmed.endswith(".") else trimmed
+        case _:
+            raise TypeError(f"no rendering rule for {type(value).__name__}")
+
+
+def _sort_key(values: Sequence[object]) -> tuple[tuple[bool, str], ...]:
+    """The order of cells, given their raw values: by rendered text, missing last.
+
+    The rule lives here only. An Enum value arrives as str, without its declared position.
+    """
+    return tuple((v is None, render_value(v) or "") for v in values)
 
 
 def naive_cube(
@@ -59,6 +88,8 @@ def naive_cube(
     null_measures: str = "error",
 ) -> list[Row]:
     """Reference implementation: group every cut straight from the raw records.
+
+    Cells are keyed by the raw values, which are rendered as text only in the output.
 
     ``null_measures`` is the policy for a null numerator or denominator: "error" raises
     ValueError, "drop" skips the whole record, "zero" counts the null as 0 on its own side.
@@ -84,9 +115,9 @@ def naive_cube(
     out: list[Row] = []
     for size in range(1, depth + 1):
         for cut in combinations(dims, size):
-            cells: dict[tuple[str | None, ...], list[float]] = {}
+            cells: dict[tuple[object, ...], list[float]] = {}
             for rec in records:
-                key = tuple(None if rec[d] is None else str(rec[d]) for d in cut)
+                key = tuple(rec[d] for d in cut)
                 acc = cells.setdefault(key, [0, 0, 0])
                 acc[0] += 1
                 acc[1] += rec[numerator]
@@ -95,7 +126,7 @@ def naive_cube(
                 rows, num, den = cells[key]
                 if rows < min_rows:
                     continue
-                values = dict(zip(cut, key, strict=True))
+                values = {d: render_value(v) for d, v in zip(cut, key, strict=True)}
                 out.append(
                     (
                         size,
@@ -122,12 +153,20 @@ def ratio_matches(actual: float | None, expected: float | None) -> bool:
     return math.isclose(actual, expected, rel_tol=RATIO_REL_TOL, abs_tol=0.0)
 
 
-def assert_matches_oracle(actual: Sequence[Row], expected: Sequence[Row]) -> None:
-    """Every column equal, the last one (``ratio``) within ``RATIO_REL_TOL``."""
+def assert_matches_oracle(
+    actual: Sequence[Row], expected: Sequence[Row], *, float_measures: bool = False
+) -> None:
+    """Every column equal, the last one (``ratio``) within ``RATIO_REL_TOL``.
+
+    With ``float_measures`` the two sums before it get the same tolerance: inexact float addition
+    depends on the order of the rows, and the cube adds in a different order from the oracle.
+    """
     assert len(actual) == len(expected)
+    exact = -3 if float_measures else -1
     for got, want in zip(actual, expected, strict=True):
-        assert got[:-1] == want[:-1], (got, want)
-        assert ratio_matches(got[-1], want[-1]), (got, want)
+        assert got[:exact] == want[:exact], (got, want)
+        for value, reference in zip(got[exact:], want[exact:], strict=True):
+            assert ratio_matches(value, reference), (got, want)
 
 
 @pytest.fixture
