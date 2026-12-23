@@ -107,11 +107,13 @@ CLI summary (`child-mortality --help` for all flags):
 | `-d/--dimension` | Dimension column, repeatable. Required for `ratio-cube`; `cd-ceb` defaults to the nine survey dimensions. |
 | `--max-dims N` | Largest cut size, over all listed dimensions (default: all of them). Not "the first N dimensions"; to cut by the first N, list only those with `-d`. |
 | `--min-rows N` | Keep only cells with at least N rows (default 1). |
+| `--weighted` | `cd-ceb` only: weight each woman by her sample weight. See [Weights](#weights). |
+| `--weight COLUMN` | `ratio-cube` only: a column of row weights. See [Weights](#weights). |
 | `--bin NAME=EDGE,...` | Replace a dimension's numbers with the intervals between ascending edges; repeatable. See [Binning](#binning). NAME ends at the last `=`. |
 | `--max-cuts N` | Fail if the cube has more cuts than this (default 100,000). With `--min-rows 1` the number of cuts is known from the dimensions, so it fails before the data is read; otherwise it counts the cuts that have a cell and stops when they pass N. |
 | `--max-cells N` | Fail if the cube has more cells than this (default 10,000,000). The run stops while computing and writes no output file. CSV on stdout may already hold the cells computed before the limit (see below). |
 | `--null-value TOKEN` | Text the CSV writes for a missing value, for both commands; repeatable. Giving it replaces the default (`NA` and the empty field); `""` stands for the empty field. See [Null tokens](#null-tokens). |
-| `--null-measures {error,drop,zero}` | What a null numerator or denominator means (default `error`): fail with a one-line message naming the column, the number of affected rows and the first one (1-based data row, header not counted); `drop` leaves such rows out entirely (complete-case); `zero` counts the null as 0 on its own side. For `drop` and `zero` the number of affected rows is printed to stderr. |
+| `--null-measures {error,drop,zero}` | What a null numerator or denominator means (default `error`): fail with a one-line message naming the column, the number of affected rows and the first one (1-based data row, header not counted); `drop` leaves such rows out entirely (complete-case); `zero` counts the null as 0 on its own side, and fails for a null [weight](#weights). For `drop` and `zero` the number of affected rows is printed to stderr. |
 | `--on-invalid {error,drop,warn}` | What an invalid value means (default `error`): fail with a one-line message naming the column, the number of rows and the first one; `drop` leaves such rows out; `warn` keeps the values as they are and prints how many (a NaN makes the ratio of its cells NaN). See [Checks](#checks) for what is invalid. |
 | `--require-match` | `cd-ceb` only: fail if a woman's household is not in the household file. Without it such women are kept, with missing household values, and a warning gives their number. |
 | `--report` | Print a data-quality summary to stderr: rows read, nulls per dimension in the rows left, invalid rows, and rows dropped by each policy and in all; for `cd-ceb` also rows per file, rows after the join (before any is dropped), unmatched women and duplicate women ids. |
@@ -185,17 +187,18 @@ to `ratio_cube`. `cd_ceb_cube`, `iter_cd_ceb_cube`, `load_women` and `load_house
 `null_values=` (default `("NA", "")`); see [Null tokens](#null-tokens).
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
-null_measures="error", on_invalid="error", max_cuts=None, max_cells=None, bins=None)` raises
-`ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or equal
-to an output column name, missing columns, a non-numeric measure, a measure that is also a
+null_measures="error", on_invalid="error", max_cuts=None, max_cells=None, bins=None, weight=None)`
+raises `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or
+equal to an output column name, missing columns, a non-numeric measure, a measure that is also a
 dimension, integer measures too large to sum (see [Output schema](#output-schema)), a `max_dims`
 or `min_rows` that is not an `int` (a float, a bool and a NumPy integer are not), `max_dims`
 outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures` or `on_invalid`, a
 `max_cuts` or `max_cells` that is neither None nor a positive integer, a cube over either limit,
-invalid `bins` (see [Binning](#binning)), or (with the default `"error"` for each) a null or an
-invalid value in either measure. `cd_ceb_cube` takes the same `null_measures`, `on_invalid`,
-`max_cuts`, `max_cells` and `bins`, and `require_match=False`. The library has no limits unless you
-set them; the command line does.
+invalid `bins` (see [Binning](#binning)), an unusable `weight` (see [Weights](#weights)), or (with
+the default `"error"` for each) a null or an invalid value in either measure. `cd_ceb_cube` takes
+the same `null_measures`, `on_invalid`, `max_cuts`, `max_cells` and `bins`, and
+`require_match=False` and `weighted=False`. The library has no limits unless you set them; the
+command line does.
 Warnings (rows affected by `drop`, `zero` or `warn`, and unmatched women) are logged at WARNING by
 the `child_mortality.cube` and `child_mortality.survey` loggers (with no logging configured, Python
 prints them to stderr). The counts that `--report` prints are logged at INFO by the same loggers,
@@ -231,6 +234,43 @@ column (for identifiers, see the last point):
 * The join keys and `caseid` are identifiers, not categories: `NA` or an empty field in one is
   always missing, so two missing keys never match. A token of digits is not missing there: with
   `--null-value 99`, cluster 99 is still a cluster.
+
+### Weights
+
+Sums are unweighted unless you ask. With `weight="column"` (`--weight COLUMN`) the ratio is
+
+    sum(weight * numerator) / sum(weight * denominator)
+
+`numerator` and `denominator` are then those two weighted sums, both Float64, and the output gains
+`weight_sum`, the sum of the weights of the rows counted, after `rows`. The weight column must be
+numeric and cannot also be a dimension or a measure, and no dimension may be called `weight_sum`.
+
+`cd_ceb_cube(..., weighted=True)` (`cd-ceb --weighted`) uses the women's file column
+`Women's individual sample weight (6 decimals)`, divided by 1,000,000. On the survey data the
+overall CD/CEB is then 0.199651 (unweighted: 0.201893).
+
+```sh
+uv run child-mortality cd-ceb --women data/women.csv --households data/household.csv \
+    -d "Age in 5-year groups" --weighted
+```
+
+```python
+from child_mortality import cd_ceb_cube
+
+cube = cd_ceb_cube(
+    "data/women.csv", "data/household.csv", dimensions=["Age in 5-year groups"], weighted=True
+)
+```
+
+**`rows`, and so `min_rows`, still count women, not an effective sample size.** Unequal weights
+make a weighted estimate less precise than its row count suggests, so a cell that passes
+`--min-rows 30` can rest on far less information than 30 equally weighted women. No standard errors
+or design effects are computed.
+
+A weight of 0 is allowed: the row counts in `rows` and adds nothing to either sum. A null weight
+follows `null_measures`: `error` or `drop`. `zero` is an error for it, because a row of unknown
+weight would then count toward `min_rows` and contribute nothing. A NaN, infinite or negative weight
+follows `on_invalid`; `warn` keeps it as read.
 
 ### Binning
 
@@ -277,11 +317,11 @@ Suggested edges for the survey:
 | Check | Applies to | On failure |
 | --- | --- | --- |
 | A row has no more fields than the header; the header repeats no name. | every file | error |
-| The numerator and denominator columns are numeric. | `ratio_cube` | error |
-| The absolute values of an integer measure, in the rows left, add up to less than 2<sup>63</sup> (`Sons who have died` and `Daughters who have died` together). | both | error |
+| The numerator, denominator and weight columns are numeric. | `ratio_cube` | error |
+| The absolute values of an integer measure, in the rows left, add up to less than 2<sup>63</sup> (`Sons who have died` and `Daughters who have died` together). Not checked with weights, whose sums are floats. | both | error |
 | Counts are whole numbers (NaN and infinity: see below). | the women's file | error |
-| No measure is null. | both | `null_measures` |
-| No measure is NaN or infinite. | both | `on_invalid` |
+| No measure or weight is null. | both | `null_measures` (`zero` is an error for a weight) |
+| No measure or weight is NaN or infinite; no weight is negative. | both | `on_invalid` |
 | No count is negative (`ratio_cube` allows negative and fractional values); no more children died than were born. | the women's file | `on_invalid` |
 | Household keys are unique. | the household file | error |
 | Every woman has a household. | `cd_ceb_cube` | warning, or error with `require_match` |
@@ -311,20 +351,22 @@ One row per cell. Columns, in this order:
 | `cut` | String | The cut's dimension names joined with `\|`, in the order given in `dimensions`. |
 | one column per dimension | String | The cell's value, written as text; null when the dimension is not in the cut. A null for a dimension that *is* in the cut means a missing value; `cut` disambiguates. |
 | `rows` | Int64 | Input rows in the cell, without those left out by `null_measures` or `on_invalid`. |
-| `numerator` | Int64 or Float64 | Sum of the numerator over the rows counted in `rows` (see `null_measures`). |
-| `denominator` | Int64 or Float64 | Sum of the denominator over the rows counted in `rows` (see `null_measures`). |
+| `weight_sum` | Float64 | Only with [weights](#weights): the sum of the weights of the rows counted in `rows`. |
+| `numerator` | Int64 or Float64 | Sum of the numerator over the rows counted in `rows` (see `null_measures`); with weights, of weight times numerator, Float64. |
+| `denominator` | Int64 or Float64 | Sum of the denominator over the rows counted in `rows` (see `null_measures`); with weights, of weight times denominator, Float64. |
 | `ratio` | Float64 | `numerator / denominator`; null when the denominator is exactly 0. |
 
-An integer measure (signed or unsigned, of any width) is summed exactly, as Int64, so a sum of 73
-is written `73` in CSV. A Float or Decimal measure is summed as Float64. Each of the two measures
-has its own type, the same in every cell of a cube and in an empty one. An integer measure whose
-absolute values add up to 2<sup>63</sup> or more is an error rather than a wrapped sum: that keeps
-every possible cell in range, so it can refuse values of mixed sign whose sums would fit.
+Without [weights](#weights), an integer measure (signed or unsigned, of any width) is summed
+exactly, as Int64, so a sum of 73 is written `73` in CSV. A Float or Decimal measure, and any
+weighted one, is summed as Float64. Each of the two measures has its own type, the same in every
+cell of a cube and in an empty one. An unweighted integer measure whose absolute values add up to
+2<sup>63</sup> or more is an error rather than a wrapped sum: that keeps every possible cell in
+range, so it can refuse values of mixed sign whose sums would fit.
 
 The type is that of the column as given, whatever the policies leave out: a column that holds a
 `NaN` is a float column to `ratio_cube` and `ratio-cube` even if `drop` removes it. The counts of
-`cd_ceb_cube` are integers by definition, so there only a NaN or infinite count that `warn` keeps
-makes the sum that reads it Float64.
+`cd_ceb_cube` are integers by definition, so there, without weights, only a NaN or infinite count
+that `warn` keeps makes the sum that reads it Float64.
 
 Float addition depends on its order, so float sums, and the ratios from them, can differ in the last
 digits between runs; integer sums cannot. `ratio` is null only when the denominator is exactly 0: a
@@ -350,16 +392,17 @@ to `ratio_cube` is ordered as strings; cast it to a number or an Enum for anothe
 
 An empty input, or `min_rows` larger than the table, returns an empty frame with this schema.
 `ratio_cube(df, ..., min_rows=m)` equals `ratio_cube(df, ..., min_rows=1)` filtered to
-`rows >= m`, including row order: exactly for integer measures, and to floating-point tolerance for
-float ones.
+`rows >= m`, including row order: exactly for integer measures without weights, and to
+floating-point tolerance for float or weighted ones.
 
 ## How it works
 
 1. **Finest-grain pre-aggregation.** One pass over the data groups by all dimensions and keeps
-   `rows`, `sum(numerator)`, `sum(denominator)`. Every cut is then rolled up from this table, not
-   from the raw rows. Sums are additive, so roll-ups of integer sums are exact.
-2. **Roll-ups.** For each cut, group the finest-grain table by the cut's columns and sum the
-   three measures.
+   `rows`, `sum(numerator)`, `sum(denominator)` (with weights, the weighted sums and the sum of
+   the weights). Every cut is then rolled up from this table, not from the raw rows. Sums are
+   additive, so roll-ups of integer sums are exact.
+2. **Roll-ups.** For each cut, group the finest-grain table by the cut's columns and add up
+   the measures.
 3. **Anti-monotone pruning (`min_rows > 1`).** The cuts are walked depth first through the
    set-enumeration tree: a cut's children add one dimension that comes *before* its first one in
    the dimension list. This preorder (colexicographic) visits every subset of a cut before the cut
@@ -411,7 +454,7 @@ CD/CEB by `Age in 5-year groups` (`--max-dims 1`, unweighted):
 | 40-44 | 644 | 794 | 3,589 | 0.2212 |
 | 45-49 | 717 | 1,123 | 4,419 | 0.2541 |
 
-Overall CD/CEB over all 8,348 women: 4,778 / 23,666 = **0.2019**. Older mothers have higher
+Overall CD/CEB over all 8,348 women: 4,778 / 23,666 = **0.2019** (weighted: 0.1997). Older mothers have higher
 CD/CEB because their children have had longer exposure to risk.
 
 Cost of the full nine-dimension cube (511 cuts), measured in-process with `cd_ceb_cube` (CSV
@@ -472,8 +515,9 @@ born; they count in `rows` and add 0 to both sums.
 
 Assumptions and caveats:
 
-- Sums are unweighted; the women's sample weight column is not applied, so results describe the
-  sample, not the population.
+- By default sums are unweighted, so results describe the sample, not the population. `--weighted`
+  applies the women's sample weight (see [Weights](#weights)); it gives no measure of sampling
+  error, and `min_rows` still counts women.
 - CD/CEB is a crude proxy: it mixes children of different ages and exposure, and it is not a
   direct under-5 mortality rate.
 

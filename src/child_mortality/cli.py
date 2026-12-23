@@ -86,6 +86,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="fail if a woman's household is not in the household file (default: warn)",
     )
+    cd_ceb.add_argument(
+        "--weighted",
+        action="store_true",
+        help="weight each woman by her sample weight (rows and --min-rows stay unweighted)",
+    )
     _add_cube_options(cd_ceb)
 
     generic = commands.add_parser("ratio-cube", help="sum(numerator) / sum(denominator) of a CSV")
@@ -101,6 +106,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     generic.add_argument("--numerator", required=True, help="numerator column")
     generic.add_argument("--denominator", required=True, help="denominator column")
+    generic.add_argument(
+        "--weight",
+        metavar="COLUMN",
+        help="row weight column: sum(w*num) / sum(w*den) (rows and --min-rows stay unweighted)",
+    )
     _add_cube_options(generic)
     return parser
 
@@ -147,15 +157,16 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
         "--null-measures",
         choices=get_args(NullMeasures.__value__),
         default="error",
-        help="null numerator or denominator: fail, drop the row (complete-case) or count it as 0 "
-        "(default: %(default)s)",
+        help="null numerator or denominator: fail, drop the row (complete-case) or count it as 0; "
+        "a null weight cannot be counted as 0 (default: %(default)s)",
     )
     parser.add_argument(
         "--on-invalid",
         choices=get_args(OnInvalid.__value__),
         default="error",
-        help="NaN or infinite measure (cd-ceb: also a negative count, or more died than born): "
-        "fail, drop the row or keep it and warn (default: %(default)s)",
+        help="NaN or infinite measure or weight, or a negative weight (cd-ceb: also a negative "
+        "count, or more died than born): fail, drop the row or keep it and warn "
+        "(default: %(default)s)",
     )
     parser.add_argument(
         "--report", action="store_true", help="print a data-quality summary to stderr"
@@ -196,27 +207,41 @@ def _bins(specs: Sequence[tuple[str, list[float]]] | None) -> dict[str, list[flo
 
 
 def read_generic(
-    path: Path, numerator: str, denominator: str, *, null_values: Sequence[str] = NA_VALUES
+    path: Path,
+    numerator: str,
+    denominator: str,
+    *,
+    null_values: Sequence[str] = NA_VALUES,
+    weight: str | None = None,
 ) -> pl.LazyFrame:
-    """Read a CSV as String columns, except the two measures; ``null_values`` are null.
+    """Read a CSV as String columns, except the measures and weight; ``null_values`` are null.
 
-    A measure is Int64 if every value in the column is written as a whole number (digits, with an
-    optional sign), otherwise Float64.
+    Without a weight, a measure is Int64 if every value in the column is written as a whole number
+    (digits, with an optional sign), otherwise Float64. With one, all three are Float64, the type
+    of the weighted sums.
 
     Raises:
-        ValueError: as ``read_strings``, or if a measure is text that is no number, or such a
-            whole number does not fit in an Int64.
+        ValueError: as ``read_strings``, or if a measure or the weight is text that is no number,
+            or without a weight, such a whole number does not fit in an Int64.
     """
     frame = read_strings(path, null_values)
     names = frame.collect_schema().names()
-    measures = dict.fromkeys((numerator, denominator))  # the same column may be named twice
+    weights = () if weight is None else (weight,)
+    # the same column may be named twice
+    measures = dict.fromkeys((numerator, denominator, *weights))
     return frame.with_columns(
-        column(m).cast(_measure_type(frame, m) if m in names else pl.Float64) for m in measures
+        column(m).cast(
+            _measure_type(frame, m, weighted=weight is not None) if m in names else pl.Float64
+        )
+        for m in measures
     )
 
 
-def _measure_type(frame: pl.LazyFrame, name: str) -> type[pl.DataType]:
-    """Int64 or Float64, decided from every value of the String column ``name``."""
+def _measure_type(frame: pl.LazyFrame, name: str, *, weighted: bool) -> type[pl.DataType]:
+    """Int64 or Float64, decided from every value of the String column ``name``.
+
+    Always Float64 if ``weighted``: the sums are floats then, so no whole number is too large.
+    """
     text = column(name)
     whole = text.str.contains(r"^[+-]?[0-9]+$")
     checks = frame.select(
@@ -226,7 +251,7 @@ def _measure_type(frame: pl.LazyFrame, name: str) -> type[pl.DataType]:
     )
     integers, value, row = checks.collect().row(0)
     check_number(name, value, row)
-    if not integers:
+    if weighted or not integers:
         return pl.Float64
     # Float64 would round such a number without a word
     too_large = text.is_not_null() & text.cast(pl.Int64, strict=False).is_null()
@@ -438,13 +463,20 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
             max_cells=args.max_cells,
             bins=bins,
             null_values=null_values,
+            weighted=args.weighted,
         )
     else:
         # Too many cuts and bad bins can be told from the arguments, so say so before reading the
         # file.
         check_limits(args.dimensions, args.max_dims, args.min_rows, args.max_cuts, args.max_cells)
         check_bins(args.dimensions, bins)
-        frame = read_generic(args.input, args.numerator, args.denominator, null_values=null_values)
+        frame = read_generic(
+            args.input,
+            args.numerator,
+            args.denominator,
+            null_values=null_values,
+            weight=args.weight,
+        )
         blocks = iter_ratio_cube(
             order_number_text(frame, args.dimensions),
             args.dimensions,
@@ -457,6 +489,7 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
             max_cuts=args.max_cuts,
             max_cells=args.max_cells,
             bins=bins,
+            weight=args.weight,
         )
     return or_empty(blocks)  # with no cell, a header is still written
 
