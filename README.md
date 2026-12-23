@@ -75,7 +75,9 @@ uv run child-mortality cd-ceb \
 ```
 
 Any CSV works with `ratio-cube`. `-d` is repeatable; `--numerator` and `--denominator` name the
-measure columns; every other column is read as a string, and `NA` or empty values are null. A row
+measure columns; every other column is read as a string, and `NA` or empty values are null (see
+[Null tokens](#null-tokens): a real category spelled `NA` is merged with missing unless you say
+otherwise). A row
 with more fields than the header (often an unquoted comma in a value) is an error, and so is a
 header that repeats a name (two unnamed columns included). A measure column whose values are all
 written as whole numbers (digits, with an optional sign) is summed as integers; one with a decimal
@@ -108,6 +110,7 @@ CLI summary (`child-mortality --help` for all flags):
 | `--bin NAME=EDGE,...` | Replace a dimension's numbers with the intervals between ascending edges; repeatable. See [Binning](#binning). NAME ends at the last `=`. |
 | `--max-cuts N` | Fail if the cube has more cuts than this (default 100,000). With `--min-rows 1` the number of cuts is known from the dimensions, so it fails before the data is read; otherwise it counts the cuts that have a cell and stops when they pass N. |
 | `--max-cells N` | Fail if the cube has more cells than this (default 10,000,000). The run stops while computing and writes no output file. CSV on stdout may already hold the cells computed before the limit (see below). |
+| `--null-value TOKEN` | Text the CSV writes for a missing value, for both commands; repeatable. Giving it replaces the default (`NA` and the empty field); `""` stands for the empty field. See [Null tokens](#null-tokens). |
 | `--null-measures {error,drop,zero}` | What a null numerator or denominator means (default `error`): fail with a one-line message naming the column, the number of affected rows and the first one (1-based data row, header not counted); `drop` leaves such rows out entirely (complete-case); `zero` counts the null as 0 on its own side. For `drop` and `zero` the number of affected rows is printed to stderr. |
 | `--on-invalid {error,drop,warn}` | What an invalid value means (default `error`): fail with a one-line message naming the column, the number of rows and the first one; `drop` leaves such rows out; `warn` keeps the values as they are and prints how many (a NaN makes the ratio of its cells NaN). See [Checks](#checks) for what is invalid. |
 | `--require-match` | `cd-ceb` only: fail if a woman's household is not in the household file. Without it such women are kept, with missing household values, and a warning gives their number. |
@@ -178,7 +181,8 @@ for cube in iter_cd_ceb_cube("data/women.csv", "data/household.csv", max_dims=2)
 named file (no glob patterns) and raise `ValueError` if a row has more fields than the header or the
 header repeats a name. A `pl.scan_csv` frame of your own is not checked for surplus fields: polars
 skips the check when it reads only some of the columns, so call `.collect()` on it before passing it
-to `ratio_cube`.
+to `ratio_cube`. `cd_ceb_cube`, `iter_cd_ceb_cube`, `load_women` and `load_households` take
+`null_values=` (default `("NA", "")`); see [Null tokens](#null-tokens).
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
 null_measures="error", on_invalid="error", max_cuts=None, max_cells=None, bins=None)` raises
@@ -197,6 +201,36 @@ the `child_mortality.cube` and `child_mortality.survey` loggers (with no logging
 prints them to stderr). The counts that `--report` prints are logged at INFO by the same loggers,
 and so are the lines that `--verbose` prints (by `child_mortality.cube`; their records have a
 `progress` attribute).
+
+### Null tokens
+
+By default a field that is `NA` or empty is read as missing, in every column. This is a hazard: a
+real category spelled `NA` (the country code of Namibia, or "not applicable") is merged with the
+truly missing values into one cell, with no notice. `--null-value` (`null_values=` in the library)
+names the texts that mean missing instead, and replaces the default:
+
+| Flags | Read as missing | Kept as values |
+| --- | --- | --- |
+| (none) | `NA`, the empty field | |
+| `--null-value ""` | the empty field | `NA` |
+| `--null-value NA` | `NA` | the empty field, as an empty string |
+| `--null-value - --null-value ""` | `-`, the empty field | `NA` |
+
+A token is the whole field, matched with its case, quoted or not. An empty field, written as
+nothing or as `""`, is missing only if `""` is one of the tokens; otherwise it is the empty string,
+and so are the fields a short row leaves out. On the command line a token that starts with `-`, and
+is neither `-` nor a number, needs an equals sign: `--null-value=--`. The same tokens apply to every
+column (for identifiers, see the last point):
+
+* In a dimension, a value that is not a token is a cell of its own and is not counted as a null by
+  `--report`. CSV output writes an empty string as `""` and a missing value as nothing; many CSV
+  readers do not tell them apart. A column of numbers that holds one (`NA` kept, say) is ordered as
+  strings, and it cannot be binned.
+* In a measure or a count column, anything that is neither a number nor a token is an error
+  naming the column and the first row: an `NA` there stops the run once `NA` is not a token.
+* The join keys and `caseid` are identifiers, not categories: `NA` or an empty field in one is
+  always missing, so two missing keys never match. A token of digits is not missing there: with
+  `--null-value 99`, cluster 99 is still a cluster.
 
 ### Binning
 
@@ -258,7 +292,8 @@ that can break a rule, and the known counts are still compared (two sons died of
 invalid even if the daughters' count is missing). A row with both a null and an invalid value is
 counted as both and dropped once.
 
-NaN is invalid, not missing: only `NA` and empty fields are read as null. Clean such values at the
+NaN is invalid, not missing: only the [null tokens](#null-tokens) (by default `NA` and empty
+fields) are read as null. Clean such values at the
 source, or get past them with `on_invalid`: `drop` leaves the rows out, `warn` keeps them.
 
 The household file also has some of the women's columns (country code and phase, ultimate area
@@ -421,18 +456,19 @@ the household file (checked at load; duplicates raise `ValueError`), and every w
 join is a left join, so unmatched women are kept, with null household columns and a warning.
 
 Both files have an unnamed leading pandas index column, which is dropped on load. The literal `NA`
-and empty fields are read as null. A row with more fields than the header stops the load, as does a
-header that repeats a name. A null dimension value is its own cell (for example, `Time to get to
-water source (minutes)` is null for 161 women: 148 empty and 13 `NA`). The three count columns have
-no nulls in the shipped files. A null count is not silently read as 0, because that would sum a
-numerator and a denominator over different women. The policy (`null_measures`, `--null-measures`) is
-applied to the three count columns of the women's file, before `Children died` (sons plus daughters
-who died) is derived. By default (`error`) a null count is an error naming the column as it appears
-in the women's file, the number of women affected and the first one's row in that file (1-based,
-header not counted). `drop` excludes a woman with any unknown count from `rows`, the numerator and
-the denominator (complete-case); `zero` reads each unknown count as 0, so a woman with one unknown
-death count still adds the other. For `drop` and `zero` the number of women with an unknown count is
-reported. 2,187 women have zero children ever born; they count in `rows` and add 0 to both sums.
+and empty fields are read as null (by default; see [Null tokens](#null-tokens)). A row with more
+fields than the header stops the load, as does a header that repeats a name. A null dimension value
+is its own cell (for example, `Time to get to water source (minutes)` is null for 161 women: 148
+empty and 13 `NA`). The three count columns have no nulls in the shipped files. A null count is not
+silently read as 0, because that would sum a numerator and a denominator over different women. The
+policy (`null_measures`, `--null-measures`) is applied to the three count columns of the women's
+file, before `Children died` (sons plus daughters who died) is derived. By default (`error`) a null
+count is an error naming the column as it appears in the women's file, the number of women affected
+and the first one's row in that file (1-based, header not counted). `drop` excludes a woman with any
+unknown count from `rows`, the numerator and the denominator (complete-case); `zero` reads each
+unknown count as 0, so a woman with one unknown death count still adds the other. For `drop` and
+`zero` the number of women with an unknown count is reported. 2,187 women have zero children ever
+born; they count in `rows` and add 0 to both sums.
 
 Assumptions and caveats:
 

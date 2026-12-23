@@ -6,8 +6,9 @@ import errno
 import itertools
 import logging
 import os
+import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 lazy import polars as pl
@@ -24,6 +25,7 @@ from child_mortality.cube import (
     check_limits,
     check_sum_range,
     collect_cube,
+    column,
     cube_blocks,
     finest_grain,
     finite_check,
@@ -51,6 +53,10 @@ DIMENSIONS: tuple[str, ...] = (
 NA_VALUES: tuple[str, ...] = ("NA", "")
 # Identifies a woman in DHS files; only used to report repeats.
 WOMAN_ID = "caseid"
+# Identifiers, never categories: NA or empty in one is missing whatever the null tokens, or two
+# women without an id would repeat it and a missing join key would match another. A token of digits
+# is a real number in one: with 99 for a missing answer, cluster 99 is still a cluster.
+_IDENTIFIERS = (*JOIN_KEYS, WOMAN_ID)
 
 logger = logging.getLogger(__name__)
 
@@ -58,23 +64,28 @@ _DEATH_COLUMNS = ("Sons who have died", "Daughters who have died")
 _WOMEN_COUNTS = (DENOMINATOR, *_DEATH_COLUMNS)
 
 
-def read_strings(path: StrPath) -> pl.LazyFrame:
-    """Read the named CSV with every column as String, NA and empty as null.
+def read_strings(path: StrPath, null_values: Sequence[str] = NA_VALUES) -> pl.LazyFrame:
+    """Read the named CSV with every column as String, the ``null_values`` as null.
+
+    A value is null if it is one of ``null_values``, quoted or not. An empty field is null only
+    if ``""`` is one of them, and the empty string otherwise.
 
     The whole file is parsed here: reading only the columns a query needs would skip polars'
     check for surplus fields, and the shifted values would be summed.
 
     Raises:
-        ValueError: if a row has more fields than the header, or the header repeats a name.
+        ValueError: if a row has more fields than the header, or the header repeats a name, or
+            ``null_values`` is not a sequence of strings.
         IsADirectoryError: if ``path`` is a directory.
     """
+    tokens = _null_tokens(null_values)
     # Expand "~" exactly as polars does, so that the checks here look at the file polars reads.
     name = os.path.expanduser(path)  # noqa: PTH111 (the Path method raises for "~name.csv")
     if Path(name).is_dir():  # polars would read and concatenate every file in it
         raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), name)
     try:
-        frame = _parse(name)
-        _check_last_field(name)
+        frame = _parse(name, tokens)
+        _check_last_field(name, tokens)
     except pl.exceptions.DuplicateError as exc:  # polars' renaming clashed with a header name
         raise ValueError(_repeated_header(name) or str(exc)) from exc
     except pl.exceptions.ComputeError as exc:
@@ -92,16 +103,46 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
     return frame.lazy()
 
 
-def _parse(source: str | bytes) -> pl.DataFrame:
-    return pl.scan_csv(
+def _null_tokens(null_values: Sequence[str]) -> tuple[str, ...]:
+    """``null_values`` as a tuple, read once: it may be needed for two files.
+
+    Raises:
+        ValueError: if it is a single string or a mapping (polars' own ``null_values`` may be one,
+            by column), or holds anything but strings of valid Unicode.
+    """
+    if isinstance(null_values, Iterable) and not isinstance(null_values, (str, Mapping)):
+        tokens = tuple(null_values)
+        if all(isinstance(token, str) for token in tokens):
+            for token in tokens:  # an argument in another encoding reaches Python as surrogates
+                if token.encode(errors="ignore").decode() != token:
+                    raise ValueError(f"null value {token!r} is not valid UTF-8")
+            return tokens
+    raise ValueError(f"null_values must be a sequence of strings, got {null_values!r}")
+
+
+def _parse(source: str | bytes, null_values: tuple[str, ...]) -> pl.DataFrame:
+    # polars compares a token with the field as written, where a quote inside it is doubled
+    quoting = [token for token in null_values if '"' in token]
+    frame = pl.scan_csv(
         source,
         infer_schema=False,
-        null_values=list(NA_VALUES),
+        null_values=[token for token in null_values if token not in quoting],
+        # polars reads an unquoted empty field as null unless told otherwise, listed or not
+        empty_string_is_null="" in null_values,
         glob=False,  # "data[1].csv" is a file name, not a pattern matching "data1.csv"
     ).collect()
+    if quoting:
+        frame = frame.with_columns(_without(name, quoting) for name in frame.columns)
+    return frame
 
 
-def _check_last_field(name: str) -> None:
+def _without(name: str, tokens: Sequence[str]) -> pl.Expr:
+    """The String column ``name`` with the values in ``tokens`` as null."""
+    text = column(name)
+    return pl.when(~text.is_in(tokens)).then(text).alias(name)
+
+
+def _check_last_field(name: str, null_values: tuple[str, ...]) -> None:
     """Raise polars' own error if the file ends in a surplus empty field and no newline.
 
     polars misses that one field, and so accepts the shifted values before it. It is found by
@@ -112,7 +153,7 @@ def _check_last_field(name: str) -> None:
         file.seek(-1, os.SEEK_END)
         if file.read() == b",":
             file.seek(0)
-            _parse(file.read() + b"\n")
+            _parse(file.read() + b"\n", null_values)
 
 
 def _repeated_header(name: str) -> str | None:
@@ -162,39 +203,87 @@ def _first_long_row(name: str) -> int | None:
     return None
 
 
-def _scan(path: StrPath) -> pl.LazyFrame:
+def _scan(path: StrPath, null_values: Sequence[str]) -> pl.LazyFrame:
     """Read a survey CSV as String columns, without its unnamed leading pandas index."""
-    return read_strings(path).select(pl.exclude(""))
+    tokens = _null_tokens(null_values)
+    digits = [token for token in tokens if re.fullmatch(r"[0-9][0-9.]*", token)]
+    others = [token for token in tokens if token not in digits]
+    frame = read_strings(path, others).select(pl.exclude(""))
+    missing = {
+        name: NA_VALUES if name in _IDENTIFIERS else digits
+        for name in frame.collect_schema().names()
+    }
+    return frame.with_columns(_without(name, found) for name, found in missing.items() if found)
 
 
-def load_women(path: StrPath) -> pl.LazyFrame:
+def not_a_number(name: str) -> tuple[pl.Expr, pl.Expr]:
+    """The first value of the String column ``name`` that is no number, and its 1-based row."""
+    text = column(name)
+    unreadable = text.is_not_null() & text.cast(pl.Float64, strict=False).is_null()
+    return (
+        text.filter(unreadable).first().alias("value"),
+        (unreadable.arg_true().min() + 1).alias("row"),
+    )
+
+
+def check_number(name: str, value: str | None, row: int | None) -> None:
+    """Raise if ``not_a_number`` found a value in the column ``name``.
+
+    Raises:
+        ValueError: if it did.
+    """
+    if value is None:
+        return
+    found, token = ("an empty field", '""') if not value else (repr(value), "it")
+    raise ValueError(
+        f"column {name!r} has {found}, which is not a number (first at row {row}); clean the"
+        f" file, or if it means missing list {token} in null_values (CLI: --null-value), together"
+        " with the file's other null tokens"
+    )
+
+
+def load_women(path: StrPath, *, null_values: Sequence[str] = NA_VALUES) -> pl.LazyFrame:
     """Read the women's file; the three count columns are Int64, the rest String.
+
+    ``null_values`` are the texts read as null, as in ``read_strings``. In the join keys and
+    ``caseid``, ``NA`` and the empty field are null whatever it says, and a token of digits
+    (``"99"``) is not: there it is a number like any other.
 
     A count column with a NaN or infinite value is Float64, because Int64 cannot hold one and
     ``on_invalid`` decides what it means. Any other value that is not a whole number is an error.
+
+    Raises:
+        ValueError: as ``read_strings``, or if a count is text that is no number.
     """
-    text = _scan(path)
-    return text.with_columns(_counts(text).values())
+    frame = _scan(path, null_values)
+    return frame.with_columns(_counts(frame).values())
 
 
 def _counts(frame: pl.LazyFrame) -> dict[str, pl.Expr]:
-    """The three count columns of ``frame``, which are still text, as ``load_women`` reads them."""
+    """The three count columns of ``frame``, which are still text, as ``load_women`` reads them.
+
+    Raises:
+        ValueError: if a count is text that is no number.
+    """
     counts = {}
     for name in _WOMEN_COUNTS:
         text = pl.col(name)
         number = text.cast(pl.Float64, strict=False)
         ordinary = number.is_finite().fill_null(True)  # null: missing, or text that is no number
-        # both casts to Int64 fail on "1.5" and "abc"
-        if frame.select(ordinary.all()).collect().item():
+        checks = frame.select(ordinary.all(), *not_a_number(name)).collect()
+        all_ordinary, value, row = checks.row(0)
+        check_number(name, value, row)
+        # both casts to Int64 fail on "1.5"
+        if all_ordinary:
             counts[name] = text.cast(pl.Int64)
         else:
             counts[name] = pl.coalesce(pl.when(ordinary).then(text).cast(pl.Int64), number)
     return counts
 
 
-def load_households(path: StrPath) -> pl.LazyFrame:
-    """Read the household file; every column is String."""
-    return _scan(path)
+def load_households(path: StrPath, *, null_values: Sequence[str] = NA_VALUES) -> pl.LazyFrame:
+    """Read the household file; every column is String. ``null_values`` as in ``load_women``."""
+    return _scan(path, null_values)
 
 
 def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.LazyFrame:
@@ -295,6 +384,7 @@ def cd_ceb_cube(
     max_cuts: int | None = None,
     max_cells: int | None = None,
     bins: Bins | None = None,
+    null_values: Sequence[str] = NA_VALUES,
 ) -> pl.DataFrame:
     """Children died / children ever born for every cut of the survey dimensions.
 
@@ -317,6 +407,11 @@ def cd_ceb_cube(
     Women without a matching household keep missing household values and are logged at WARNING;
     with ``require_match`` they are an error. A data-quality summary is logged at INFO.
 
+    ``null_values`` are the texts that both files write for a missing value, ``NA`` and the empty
+    field by default; see ``load_women``. A value left out of it is kept as a value: it gets its
+    own cell, it is not counted as a null by the report, and a column of numbers holding it is
+    ordered as strings.
+
     ``max_cuts`` and ``max_cells`` are the limits of ``ratio_cube``. With ``min_rows == 1``, too
     many cuts are refused before either file is read.
 
@@ -337,6 +432,7 @@ def cd_ceb_cube(
         max_cuts=max_cuts,
         max_cells=max_cells,
         bins=bins,
+        null_values=null_values,
     )
     return collect_cube(blocks)
 
@@ -354,6 +450,7 @@ def iter_cd_ceb_cube(
     max_cuts: int | None = None,
     max_cells: int | None = None,
     bins: Bins | None = None,
+    null_values: Sequence[str] = NA_VALUES,
 ) -> Iterator[pl.DataFrame]:
     """``cd_ceb_cube`` one block at a time, as ``iter_ratio_cube`` is to ``ratio_cube``.
 
@@ -365,11 +462,12 @@ def iter_cd_ceb_cube(
     """
     check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
     check_bins(dimensions, bins)
-    everyone = _scan(women_path)
-    households = load_households(households_path)
+    tokens = _null_tokens(null_values)
+    everyone = _scan(women_path, tokens)
+    households = load_households(households_path, null_values=tokens)
     read = _counts(everyone)
-    # Text that is no count fails here, once per column. In the many expressions of the checks it
-    # would fail several times at once, and then polars' threads can panic on stderr.
+    # A fraction fails here, once per column. In the many expressions of the checks it would fail
+    # several times at once, and then polars' threads can panic on stderr.
     everyone.select(read.values()).collect()
     kept, counts = apply_policies(
         everyone, _WOMEN_COUNTS, null_measures, on_invalid, _count_checks(read)
