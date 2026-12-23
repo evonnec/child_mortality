@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "child-mortality"
-version = "0.1.0rc1"
+version = "0.1.0"
 description = "Ratio metrics (e.g. children died / children ever born) for every dimensional cut of a table"
 readme = "README.md"
 license = "GPL-3.0-or-later"
