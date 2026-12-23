@@ -6,6 +6,7 @@ from pathlib import Path
 
 import child_mortality
 from child_mortality import cli, cube, survey
+from conftest import DATA_DIR
 from test_readme import code_blocks
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,3 +39,8 @@ def test_readme_snippets_import_only_public_names() -> None:
     for node in imports:
         assert node.module == "child_mortality"
         assert {alias.name for alias in node.names} <= set(child_mortality.__all__)
+
+
+def test_only_an_sdist_lacks_the_survey_files() -> None:
+    """Without data/ the tests that need it are skipped; in a checkout that must not pass."""
+    assert DATA_DIR.is_dir() or (ROOT / "PKG-INFO").is_file()
