@@ -87,18 +87,19 @@ def _check_last_field(name: str) -> None:
 def _first_long_row(name: str) -> int | None:
     """The 1-based data row of the first row longer than the header, or None if unsure.
 
-    Only used to word an error. The csv module and polars can split a file with stray quotes or
-    bare carriage returns differently, so give up on either rather than name the wrong row.
+    Only used to word an error. The csv module and polars can split a file differently at a quote
+    inside a value or a bare carriage return, so give up on either rather than name the wrong row.
     """
     try:
         # newline="\n" keeps a bare carriage return inside its line, where csv rejects it
         with Path(name).open(encoding="utf-8-sig", newline="\n") as file:
+            file.seek(0)  # /dev/stdin can be a partly read file; polars reads it from the start
             records = csv.reader(file, strict=True)
-            width = len(next(records, []))
+            header = next(records, [])
             for row, record in enumerate(records, start=1):
-                if not width or any('"' in field for field in record):
+                if not header or '"' in "".join(header + record):
                     return None
-                if len(record) > width:
+                if len(record) > len(header):
                     return row
     except csv.Error, OSError, UnicodeError:
         return None

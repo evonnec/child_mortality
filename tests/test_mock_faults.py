@@ -190,9 +190,10 @@ def test_surplus_field_is_an_error_when_columns_are_not_requested(
         (b"a,b,num,den\nx,p\n\nx,p,1,2,3\n", 3),  # short and blank rows count, and are allowed
         (b"a,b,num,den\nx,p,1,2,\n", 1),  # a trailing comma is one more, empty, field
         (b"a,b,num,den\nx,p,1,2\ny,lake,5,2,", 2),  # polars accepts it before the end of the file
-        (b'a,b,num,den\n"a""b",p,1,2,', None),
         # the row is left out where the csv module might split the file differently from polars
+        (b'a,b,num,den\n"a""b",p,1,2,', None),  # escaped quote
         (b'a,b,num,den\nx,5",1,2\nx,p,1,2,3\n', None),  # stray quote
+        (b'a"b\n1\n"p\nq",2\n1\n', None),  # stray quote in the header
         (b'a,b,num,den\nx,p,1,2,"3', None),  # unclosed quote
         (b"a,b,num,den\nx,5\r,1,2\nx,p,1,2,3\n", None),  # bare carriage return
         (b"\na,b,num,den\nx,p,1,2,3\n", None),  # blank line above the header
@@ -206,6 +207,7 @@ def test_surplus_field_is_an_error_when_columns_are_not_requested(
         "final comma",
         "final comma and a quote",
         "quote",
+        "header quote",
         "unclosed quote",
         "cr",
         "blank",
@@ -218,6 +220,28 @@ def test_surplus_field_row_number(tmp_path: Path, content: bytes, row: int | Non
     with pytest.raises(ValueError, match="more fields than the header") as caught:
         read_generic(path, "num", "den")
     assert str(caught.value) == long_row_error(path, row)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="/dev/fd is POSIX")
+def test_surplus_field_row_number_in_a_partly_read_file(tmp_path: Path) -> None:
+    """As with ``{ read -r line; child-mortality ratio-cube /dev/stdin ...; } < file``."""
+    path = write_text(tmp_path / "in.csv", "a,b,num,den\nx,p,1,2\nx,p,1,2,3\n")
+    with path.open("rb", buffering=0) as file:
+        file.readline()
+        device = Path(f"/dev/fd/{file.fileno()}")
+        with pytest.raises(ValueError, match="more fields than the header") as caught:
+            read_generic(device, "num", "den")
+    assert str(caught.value) == long_row_error(device, 2)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="not checked with drive letters")
+def test_file_url_is_read(tmp_path: Path) -> None:
+    """polars reads URLs; Python cannot open them to look for the row."""
+    url = write_text(tmp_path / "in.csv", "a,b\nx,p\n").as_uri()
+    assert load_households(url).collect().rows() == [("x", "p")]
+    write_text(tmp_path / "in.csv", "a,b\nx,p,1\n")
+    with pytest.raises(ValueError, match="a row has more fields than the header"):
+        load_households(url)
 
 
 def test_final_comma_before_an_empty_last_column_is_not_a_surplus_field(tmp_path: Path) -> None:
