@@ -1,7 +1,9 @@
 """Under-5 mortality proxy from household surveys: CD/CEB = children died / children ever born."""
 
+import csv
 import os
 from collections.abc import Sequence
+from pathlib import Path
 
 lazy import polars as pl
 
@@ -29,20 +31,67 @@ _DEATH_COLUMNS = ("Sons who have died", "Daughters who have died")
 _WOMEN_COUNTS = (DENOMINATOR, *_DEATH_COLUMNS)
 
 
+def read_strings(path: StrPath) -> pl.LazyFrame:
+    """Read a CSV with every column as String, NA and empty as null.
+
+    The whole file is parsed here: reading only the columns a query needs would skip polars'
+    check for surplus fields, and the shifted values would be summed.
+
+    Raises:
+        ValueError: if a row has more fields than the header.
+    """
+    name = os.fspath(path)
+    try:
+        frame = pl.scan_csv(
+            name,
+            infer_schema=False,
+            null_values=list(NA_VALUES),
+        ).collect()
+    except pl.exceptions.ComputeError as exc:
+        if "found more fields than defined" not in str(exc):
+            raise
+        row = _first_long_row(name)
+        subject = "a row" if row is None else f"row {row}"
+        raise ValueError(
+            f"{name}: {subject} has more fields than the header (perhaps an unquoted comma)"
+        ) from exc
+    return frame.lazy()
+
+
+def _first_long_row(name: str) -> int | None:
+    """The 1-based data row of the first row longer than the header, or None if unsure.
+
+    Only used to word an error. The csv module and polars can split a file with stray quotes or
+    bare carriage returns differently, so give up on either rather than name the wrong row.
+    """
+    try:
+        # newline="\n" keeps a bare carriage return inside its line, where csv rejects it
+        with Path(name).open(encoding="utf-8-sig", newline="\n") as file:
+            records = csv.reader(file, strict=True)
+            width = len(next(records, []))
+            for row, record in enumerate(records, start=1):
+                if not width or any('"' in field for field in record):
+                    return None
+                if len(record) > width:
+                    return row
+    except csv.Error, OSError, UnicodeError:
+        return None
+    return None
+
+
 def _scan(path: StrPath, counts: Sequence[str]) -> pl.LazyFrame:
-    """Read a survey CSV: String columns, ``counts`` as Int64, NA as null, index column dropped."""
-    frame = pl.scan_csv(os.fspath(path), infer_schema=False, null_values=list(NA_VALUES))
-    frame = frame.select(pl.exclude(""))  # unnamed leading pandas index
+    """Read a survey CSV: String columns, ``counts`` as Int64, index column dropped."""
+    frame = read_strings(path).select(pl.exclude(""))  # unnamed leading pandas index
     return frame.with_columns(pl.col(counts).cast(pl.Int64))
 
 
 def load_women(path: StrPath) -> pl.LazyFrame:
-    """Lazily read the women's file; the three count columns are Int64, the rest String."""
+    """Read the women's file; the three count columns are Int64, the rest String."""
     return _scan(path, _WOMEN_COUNTS)
 
 
 def load_households(path: StrPath) -> pl.LazyFrame:
-    """Lazily read the household file; every column is String."""
+    """Read the household file; every column is String."""
     return _scan(path, ())
 
 

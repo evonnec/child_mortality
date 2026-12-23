@@ -4,6 +4,7 @@ Every failure must surface as a clean one-line ``child-mortality: error: ...`` w
 and nothing on stdout; no traceback may escape ``main``.
 """
 
+import gzip
 import hashlib
 import io
 import random
@@ -19,7 +20,12 @@ import pytest
 from child_mortality import cube
 from child_mortality.cli import main, read_generic
 from child_mortality.cube import ratio_cube
-from child_mortality.survey import join_women_households, load_households, load_women
+from child_mortality.survey import (
+    _first_long_row,
+    join_women_households,
+    load_households,
+    load_women,
+)
 from conftest import HOUSEHOLD_HEADER, WOMEN_HEADER, write_csv, write_indexed_csv
 from mock_helpers import (
     RunawayError,
@@ -111,6 +117,86 @@ def test_header_only_csv_yields_an_empty_cube(
 def test_ragged_rows_are_a_clean_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = write_text(tmp_path / "r.csv", "a,b,num,den\nx,p,1,2\nx,p,1,2,3,4,5\n")
     assert_clean_failure(capsys, main(ratio_argv(path)))
+
+
+def long_row_error(path: Path, row: int | None) -> str:
+    subject = "a row" if row is None else f"row {row}"
+    return f"{path}: {subject} has more fields than the header (perhaps an unquoted comma)"
+
+
+# 20_000 puts the bad row well past anything the reader looks at to find the columns
+@pytest.mark.parametrize("before", [0, 20_000], ids=["first row", "late row"])
+def test_surplus_field_is_an_error_when_columns_are_not_requested(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], before: int
+) -> None:
+    """The unquoted comma in "lake,5" shifts the measures; b and the last field are not read."""
+    text = "a,b,num,den\n" + "x,q,1,10\n" * before + "y,lake,5,2,10\n"
+    path = write_text(tmp_path / "shift.csv", text)
+    argv = ["ratio-cube", str(path), "-d", "a", "--numerator", "num", "--denominator", "den"]
+    line = assert_clean_failure(capsys, main(argv))
+    assert line == f"child-mortality: error: {long_row_error(path, before + 1)}"
+    with pytest.raises(ValueError, match="more fields than the header") as caught:
+        read_generic(path, "num", "den")
+    assert str(caught.value) == long_row_error(path, before + 1)
+
+
+@pytest.mark.parametrize(
+    ("content", "row"),
+    [
+        (b'a,b,num,den\n"p\nq",u,1,2\nx,p,1,2,3\n', 2),  # a quoted newline is not a new row
+        (b"\xef\xbb\xbfa,b,num,den\r\nx,p,1,2\r\nx,p,1,2,3\r\n", 2),  # BOM and CRLF
+        (b"a,b,num,den\nx,p,1,2,\n", 1),  # a trailing comma is one more, empty, field
+        # the row is left out where the csv module might split the file differently from polars
+        (b'a,b,num,den\nx,5",1,2\nx,p,1,2,3\n', None),  # stray quote
+        (b"a,b,num,den\nx,5\r,1,2\nx,p,1,2,3\n", None),  # bare carriage return
+        (b"\na,b,num,den\nx,p,1,2,3\n", None),  # blank line above the header
+        (gzip.compress(b"a,b,num,den\nx,p,1,2,3\n"), None),  # polars unzips, csv cannot
+    ],
+    ids=["quoted newline", "bom crlf", "trailing comma", "quote", "cr", "blank", "gzip"],
+)
+def test_surplus_field_row_number(tmp_path: Path, content: bytes, row: int | None) -> None:
+    path = tmp_path / "r.csv"
+    path.write_bytes(content)
+    with pytest.raises(ValueError, match="more fields than the header") as caught:
+        read_generic(path, "num", "den")
+    assert str(caught.value) == long_row_error(path, row)
+
+
+def test_row_search_finds_nothing_in_a_well_formed_file(tmp_path: Path) -> None:
+    assert _first_long_row(str(good_csv(tmp_path))) is None
+
+
+@pytest.mark.parametrize("bad_file", ["women", "households"])
+def test_surplus_field_in_a_survey_file_is_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bad_file: str
+) -> None:
+    """The surplus field goes before the counts and the requested dimension is not after it."""
+    women = [("1", "1", "20-24", "2", "0", "0"), ("1", "1", "25-29", "3", "1", "0")]
+    houses = [("1", "1", "Urban", "40")]
+    header, rows = (WOMEN_HEADER, women) if bad_file == "women" else (HOUSEHOLD_HEADER, houses)
+    paths = {
+        "women": write_indexed_csv(tmp_path / "w.csv", WOMEN_HEADER, women),
+        "households": write_indexed_csv(tmp_path / "h.csv", HOUSEHOLD_HEADER, houses),
+    }
+    rows[-1] = (*rows[-1][:3], "surplus", *rows[-1][3:])
+    write_indexed_csv(paths[bad_file], header, rows)
+    argv = [
+        "cd-ceb",
+        "--women",
+        str(paths["women"]),
+        "--households",
+        str(paths["households"]),
+        "-d",
+        "Type of place of residence",
+    ]
+    line = assert_clean_failure(capsys, main(argv))
+    assert line == f"child-mortality: error: {long_row_error(paths[bad_file], len(rows))}"
+
+
+def test_other_parse_errors_are_not_reported_as_long_rows(tmp_path: Path) -> None:
+    path = write_text(tmp_path / "q.csv", 'a,b,num,den\nx,"p"q,1,2\n')
+    with pytest.raises(pl.exceptions.ComputeError, match="could not parse"):
+        read_generic(path, "num", "den")
 
 
 @pytest.mark.parametrize("bad", ["abc", "1,5", "0x10", "1e", "--3"])

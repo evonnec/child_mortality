@@ -18,8 +18,8 @@ from child_mortality import __version__
 from child_mortality.cube import NullMeasures, ratio_cube
 from child_mortality.survey import (
     DIMENSIONS,
-    NA_VALUES,
     cd_ceb_cube,
+    read_strings,
 )
 
 PROG = "child-mortality"
@@ -103,7 +103,7 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
 
 def read_generic(path: Path, numerator: str, denominator: str) -> pl.LazyFrame:
     """Read a CSV as String columns, except the two measures (Float64); NA and empty are null."""
-    frame = pl.scan_csv(path, infer_schema=False, null_values=list(NA_VALUES))
+    frame = read_strings(path)
     return frame.with_columns(pl.col(numerator, denominator).cast(pl.Float64))
 
 
