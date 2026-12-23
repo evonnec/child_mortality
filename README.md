@@ -103,17 +103,34 @@ CLI summary (`child-mortality --help` for all flags):
 | `--max-dims N` | Largest cut size, over all listed dimensions (default: all of them). Not "the first N dimensions"; to cut by the first N, list only those with `-d`. |
 | `--min-rows N` | Keep only cells with at least N rows (default 1). |
 | `--max-cuts N` | Fail if the cube has more cuts than this (default 100,000). With `--min-rows 1` the number of cuts is known from the dimensions, so it fails before the data is read; otherwise it counts the cuts that have a cell and stops when they pass N. |
-| `--max-cells N` | Fail if the cube has more cells than this (default 10,000,000). The run stops while computing and writes no output file. |
+| `--max-cells N` | Fail if the cube has more cells than this (default 10,000,000). The run stops while computing and writes no output file. CSV on stdout may already hold the cells computed before the limit (see below). |
 | `--null-measures {error,drop,zero}` | What a null numerator or denominator means (default `error`): fail with a one-line message naming the column, the number of affected rows and the first one (1-based data row, header not counted); `drop` leaves such rows out entirely (complete-case); `zero` counts the null as 0 on its own side. For `drop` and `zero` the number of affected rows is printed to stderr. |
 | `--on-invalid {error,drop,warn}` | What an invalid value means (default `error`): fail with a one-line message naming the column, the number of rows and the first one; `drop` leaves such rows out; `warn` keeps the values as they are and prints how many (a NaN makes the ratio of its cells NaN). See [Checks](#checks) for what is invalid. |
 | `--require-match` | `cd-ceb` only: fail if a woman's household is not in the household file. Without it such women are kept, with missing household values, and a warning gives their number. |
 | `--report` | Print a data-quality summary to stderr: rows read, nulls per dimension in the rows left, invalid rows, and rows dropped by each policy and in all; for `cd-ceb` also rows per file, rows after the join (before any is dropped), unmatched women and duplicate women ids. |
-| `-v/--verbose` | Print the progress to stderr: a line every few seconds during a long run and, at the end, one for each cut size (cuts examined, cuts kept, cells) and a total with the time since the data was read. A cut is examined when it is rolled up and kept when it has a cell. |
-| `-o/--output` | `.csv` or `.parquet` by suffix; omitted: CSV on stdout. An existing file is replaced; the new file is written under a temporary name and moved into place, so a failed write leaves the old file intact. |
+| `-v/--verbose` | Print the progress to stderr: a line every few seconds during a long run and, at the end, one for each cut size (cuts examined, cuts kept, cells) and a total with the time since the data was read, which includes writing the output done meanwhile. A cut is examined when it is rolled up and kept when it has a cell. |
+| `-o/--output` | `.csv` or `.parquet` by suffix; omitted: CSV on stdout (UTF-8 with LF line endings on every platform). An existing file is replaced; the new file is written under a temporary name and moved into place, so a failed write leaves the old file intact. |
 
 Errors (bad arguments, missing files, invalid data) print one line, `child-mortality: error: ...`,
 to stderr and exit with code 2. If the reader of stdout closes early (`... | head`), the CLI exits
 quietly with code 1. `python -m child_mortality` is equivalent to the console script.
+
+The cube is written as it is computed, a few thousand rows at a time. So a run that fails part way
+(`--max-cells` with `--min-rows 1`, or running out of memory or disk) may already have written part
+of the CSV to stdout: check the exit code, which is 2. A file given with `-o` never appears in part.
+
+Peak memory of the whole CLI process for the nine-dimension survey cube (1,546,271 rows, 313 MB
+of CSV; about 330 MB as one DataFrame), macOS, polars 2.1.0, median of five runs:
+
+| `--min-rows` | stdout | `-o .csv` | `-o .parquet` |
+| --- | ---: | ---: | ---: |
+| 1 (default) | 197 MB | 188 MB | 262 MB |
+| 2 | 243 MB | 236 MB | 279 MB |
+| 30 | 145 MB | 145 MB | 150 MB |
+
+About 110 MB of each is what the process needs to read and aggregate the data before the cube.
+With `--min-rows 1` only the cuts being written are held. With a larger one the result of the
+pruned walk is kept until it ends.
 
 ### Library
 
@@ -135,6 +152,20 @@ df = pl.DataFrame(
     }
 )
 cube = ratio_cube(df, ["region", "channel"], numerator="refunds", denominator="orders")
+```
+
+`iter_ratio_cube` and `iter_cd_ceb_cube` take the same arguments and give the cube as an iterator
+of DataFrames, one for each cut that has a cell, in the order of the rows of the whole cube
+(concatenating them gives it; an empty cube gives none). Reading, checking and aggregating the data
+happen in the call, so their errors are raised there. With `min_rows=1` each cut is then computed
+when its block is asked for and none is kept, so `max_cells` can raise after some blocks. With
+`min_rows > 1` the whole walk runs before the first block, and its limits raise then.
+
+```python
+from child_mortality import iter_cd_ceb_cube
+
+for cube in iter_cd_ceb_cube("data/women.csv", "data/household.csv", max_dims=2):
+    pass  # write, send or summarise one cut's cells
 ```
 
 `cd_ceb_cube`, `load_women` and `load_households` parse the whole file when called. They read the
@@ -227,10 +258,12 @@ order, then the cell's values ascending as strings with nulls last. An empty inp
    a roll-up of the same source, so it is made only when the source rows it drops, times the
    number of candidate children, reach the size of the source; otherwise the children read the
    unrestricted rows and a deeper cut drops them. A cut with no candidate child makes no
-   semi-join. At most `max_dims` restricted sources are alive at once. Per-cut results are
-   buffered and assembled in the documented order at the end. If `min_rows` exceeds the total row
-   count nothing is computed. With `min_rows == 1` nothing is pruned or restricted: every cut rolls
-   up from the finest-grain table.
+   semi-join. At most `max_dims` restricted sources are alive at once. The walk's order is not the
+   output order, so per-cut results are kept until it ends and then handed on in the documented
+   order, each released as it goes. If `min_rows` exceeds the total row count nothing is computed.
+4. **Full cube (`min_rows == 1`).** Nothing is pruned or restricted: every cut rolls up from the
+   finest-grain table on its own, so the cuts are taken in the documented order and each can be
+   written out and dropped before the next.
 
 Complexity notes: with `n` dimensions and `max_dims = m` there are `sum(C(n, k) for k in 1..m)`
 cuts (511 for n = 9, m = 9). The number of cells in a cut is bounded by the number of distinct
@@ -239,7 +272,9 @@ the finest-grain table, which is at most the number of input rows and in practic
 low-cardinality dimensions. With `min_rows > 1` the work follows the output instead: a cut costs
 one roll-up of its parent's restricted source plus at most one semi-join, only cuts whose every
 sub-cut is frequent are rolled up (plus one cheap lookup per dimension for each frequent cut), and
-memory is the finest-grain table, at most `max_dims` restricted copies of it, and the output. On 50
+memory is the finest-grain table, at most `max_dims` restricted copies of it, and the output.
+With `min_rows == 1` the output counts only if it is collected (`ratio_cube`), not when it is taken
+block by block. On 50
 dimensions of which 10 are binary and 40 have 5,000 values, 80,000 rows and `min_rows=100`
 (1,022 frequent cuts, every subset of the binary dimensions up to 9 of them; 58,024 cells) it
 takes about 2 s and 0.4 GB. `benchmarks/pruning.py` reproduces these numbers
