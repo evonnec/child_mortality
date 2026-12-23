@@ -184,7 +184,7 @@ def ratio_cube(
     numbers numerically (-0.0 and 0.0 are one cell; NaN is one cell, after the numbers), an Enum in
     its declared order, False before True, dates and times by time, and strings and Categorical
     values as strings (a Categorical's own order depends on how its values were first seen). A
-    String column of numbers is ordered as strings.
+    String column of numbers is ordered as strings. A Struct is grouped and ordered by its text.
 
     ``bins`` maps a dimension to strictly ascending edges and replaces its values with the interval
     they fall in, written ``"< a"``, ``"[a, b)"`` (a included, b not) or ``">= z"`` and ordered as
@@ -643,7 +643,9 @@ def finest_grain(
 
 def _key(name: str, dtype: pl.DataType) -> pl.Expr:
     """The dimension ``name`` as it is grouped and sorted."""
-    if dtype == pl.Categorical:  # its physical order depends on what was seen first
+    # A Categorical's physical order depends on what was seen first. A Struct is keyed by its text,
+    # because two different ones can have the same text and would look like one cell given twice.
+    if dtype == pl.Categorical or dtype.is_nested():
         return column(name).cast(pl.String)
     if dtype.is_float():
         # -0.0 becomes 0.0, or a cell could be written as either; adding 0.0 does not always do it
@@ -722,6 +724,9 @@ def order_number_text(data: pl.LazyFrame, names: Sequence[str]) -> pl.LazyFrame:
     texts, so no text changes and different texts ("1", "01", "1.0") stay different values; equal
     numbers are ordered by their text. Every value of the column decides. Names that are not String
     columns of ``data`` are left alone.
+
+    The order is by the Float64 nearest the number, then, for long codes that share one, by the
+    part before the decimal point as an integer (up to 38 digits).
     """
     schema = data.collect_schema()
     texts = [name for name in dict.fromkeys(names) if schema.get(name) == pl.String]
@@ -737,7 +742,12 @@ def order_number_text(data: pl.LazyFrame, names: Sequence[str]) -> pl.LazyFrame:
         if values.is_empty() or not values.str.contains(_PLAIN_NUMBER).all():
             continue
         frame = values.to_frame("text")
-        ordered = frame.sort(pl.col("text").cast(pl.Float64), "text")["text"]
+        integer = pl.col("text").str.extract(r"^([+-]?[0-9]+)").cast(pl.Int128, strict=False)
+        ordered = frame.sort(
+            pl.col("text").cast(pl.Float64),
+            integer.fill_null(0),  # ".5" has no digit there, as "0.5" has a zero
+            "text",
+        )["text"]
         enums.append(column(name).cast(pl.Enum(ordered)))
     return data.with_columns(enums)
 

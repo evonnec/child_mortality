@@ -60,11 +60,53 @@ def test_a_value_with_no_text_fails_in_the_call(values: pl.Series) -> None:
         iter_ratio_cube(frame, ["g"], "n", "d")
 
 
+def test_structs_with_the_same_text_are_one_cell_in_text_order() -> None:
+    # the text of a Struct does not escape a quote inside a value
+    alike = [{"a": 'x","y', "b": "z"}, {"a": "x", "b": 'y","z'}]
+    out = cube(pl.Series([{"a": "y", "b": "a"}, *alike]))
+    assert out["g"].to_list() == ['{"x","y","z"}', '{"y","a"}']
+    assert out["rows"].to_list() == [2, 1]
+    assert cube(pl.Series([{"a": 9}, {"a": 10}]))["g"].to_list() == ["{10}", "{9}"]
+
+
+def test_nan_and_zero_cells_survive_the_pruning_of_deeper_cuts() -> None:
+    # g's NaN, 0.0 and null cells are frequent, its other cells are not: the walk restricts the
+    # source to them, by a join on g, before it adds h.
+    nan = float("nan")
+    keys = [nan, nan, -0.0, 0.0, None, None, *(float(i) for i in range(1, 30))]
+    frame = pl.DataFrame({"h": ["x"] * len(keys), "g": keys, "n": 1, "d": 2})
+    pruned = ratio_cube(frame, ["h", "g"], "n", "d", min_rows=2)
+    assert pruned.filter(cut="h|g")["g"].to_list() == ["0.0", "NaN", None]
+    assert (
+        pruned.rows() == ratio_cube(frame, ["h", "g"], "n", "d").filter(pl.col("rows") > 1).rows()
+    )
+
+
+def test_a_dimension_named_like_a_pattern_is_ordered_in_its_own_type() -> None:
+    name = "^a.*$"
+    frame = pl.DataFrame({name: [10.0, 9.0, -0.0], "ab": [1.0, 2.0, 3.0], "n": 1, "d": 2})
+    assert ratio_cube(frame, [name], "n", "d")[name].to_list() == ["0.0", "9.0", "10.0"]
+    text = frame.lazy().select(pl.all().cast(pl.String))
+    ordered = order_number_text(text, [name]).collect()
+    assert ordered.sort(pl.nth(0)).to_series(0).to_list() == ["-0.0", "9.0", "10.0"]
+    assert ordered.schema["ab"] == pl.String
+
+
+def test_order_number_text_orders_codes_too_long_for_a_float() -> None:
+    # each pair rounds to one Float64, and the text order of the first and last pair is wrong
+    ordered = ["-9007199254740993", "-9007199254740992", "9007199254740992", "9007199254740993"]
+    ordered += ["9999999999999999.5", "10000000000000000"]
+    frame = pl.LazyFrame({"g": ordered[::-1]})
+    assert order_number_text(frame, ["g"]).collect().sort("g")["g"].to_list() == ordered
+
+
 def test_order_number_text_keeps_every_text_and_orders_equal_numbers_by_text() -> None:
-    texts = ["10", "1.0", "-2", "1", None, "+3", "01", ".5"]
+    texts = ["10", "1.0", "-2", "1", None, "+3", "01", ".5", "-2.25", "-2.5", "+0.5"]
     frame = pl.LazyFrame({"g": texts}, schema={"g": pl.String})
     ordered = order_number_text(frame, ["g", "g", "absent"]).collect().sort("g", nulls_last=True)
-    assert ordered["g"].to_list() == ["-2", ".5", "01", "1", "1.0", "+3", "10", None]
+    assert ordered["g"].to_list() == [
+        *("-2.5", "-2.25", "-2", "+0.5", ".5", "01", "1", "1.0", "+3", "10", None),
+    ]
 
 
 @pytest.mark.parametrize("other", ["x", "1e3", "NaN", "inf", " 1", "1,5"])

@@ -304,7 +304,8 @@ type and written as text only in the output:
 * an Enum in its declared order;
 * `false` before `true`; dates and times by time;
 * strings as strings, and so are Categorical values (a Categorical's own order depends on which
-  value was seen first).
+  value was seen first);
+* a Struct is grouped and ordered by its text.
 
 A CSV has only text. So in the CLI and in `cd_ceb_cube`, a dimension whose values are all plain
 integers or decimals (digits, with an optional sign and decimal point) is ordered by number:
