@@ -37,7 +37,9 @@ def sums(cube: pl.DataFrame) -> tuple[Any, ...]:
 
 
 def messages(caplog: pytest.LogCaptureFixture, level: int = logging.WARNING) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno == level]
+    """The messages at ``level``, leaving out the progress of the walk, which is also INFO."""
+    records = [r for r in caplog.records if not hasattr(r, "progress")]
+    return [r.getMessage() for r in records if r.levelno == level]
 
 
 def test_the_error_names_every_column_its_count_and_first_row() -> None:
