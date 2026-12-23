@@ -144,6 +144,9 @@ def validate_inputs(
     min_rows: int,
 ) -> int:
     """Check the arguments against ``schema``; return the resolved ``max_dims``."""
+    if max_dims is not None:
+        require_int("max_dims", max_dims)
+    require_int("min_rows", min_rows)
     if not dimensions:
         raise ValueError("at least one dimension is required")
     if len(set(dimensions)) != len(dimensions):
@@ -166,6 +169,12 @@ def validate_inputs(
     if min_rows < 1:
         raise ValueError(f"min_rows must be at least 1, got {min_rows}")
     return depth
+
+
+def require_int(name: str, value: object) -> None:
+    """A count must be an int: a bool or a float would pass the range checks and act as one."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
 
 
 def finite_check(name: str) -> Check:

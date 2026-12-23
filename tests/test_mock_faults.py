@@ -721,7 +721,6 @@ def test_repeated_header_in_survey_file_is_a_clean_error(
         ("min_rows", None),
     ],
 )
-@pytest.mark.xfail(strict=True, reason="#24: non-integer max_dims/min_rows are not a ValueError")
 def test_non_integer_max_dims_and_min_rows_are_rejected(name: str, value: Any) -> None:
     table = wide_table(8, ["a", "b"], 0)
     kwargs: dict[str, Any] = {name: value}

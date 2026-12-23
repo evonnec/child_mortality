@@ -135,7 +135,8 @@ to `ratio_cube`.
 null_measures="error", on_invalid="error")` raises
 `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or equal
 to an output column name, missing columns, a non-numeric measure, a measure that is also a
-dimension, `max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`
+dimension, a `max_dims` or `min_rows` that is not an integer (a float or a bool is not one),
+`max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`
 or `on_invalid`, or (with the default `"error"` for each) a null or an invalid value in either
 measure. `cd_ceb_cube` takes the same `null_measures` and `on_invalid`, and `require_match=False`.
 Warnings (rows affected by `drop`, `zero` or `warn`, and unmatched women) are logged at WARNING by
