@@ -32,6 +32,7 @@ from child_mortality.cube import (
     log_row_report,
     order_number_text,
     validate_inputs,
+    weight_checks,
 )
 
 type StrPath = str | os.PathLike[str]
@@ -51,6 +52,9 @@ DIMENSIONS: tuple[str, ...] = (
     "Age of head of household",
 )
 NA_VALUES: tuple[str, ...] = ("NA", "")
+# The women's sample weight as DHS files write it: an integer with 6 implied decimals.
+WEIGHT = "Women's individual sample weight (6 decimals)"
+_WEIGHT_SCALE = 1_000_000
 # Identifies a woman in DHS files; only used to report repeats.
 WOMAN_ID = "caseid"
 # Identifiers, never categories: NA or empty in one is missing whatever the null tokens, or two
@@ -303,6 +307,18 @@ def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.L
     return joined.with_columns((pl.col(sons) + pl.col(daughters)).alias(NUMERATOR))
 
 
+def _scale_weight(women: pl.LazyFrame) -> pl.LazyFrame:
+    """Turn the sample weight column from text into the weight itself, as Float64.
+
+    Raises:
+        ValueError: if there is no such column, or a value in it is text that is no number.
+    """
+    if WEIGHT not in women.collect_schema():
+        raise ValueError(f"columns not found in data: {[WEIGHT]}")
+    check_number(WEIGHT, *women.select(not_a_number(WEIGHT)).collect().row(0))
+    return women.with_columns(column(WEIGHT).cast(pl.Float64) / _WEIGHT_SCALE)
+
+
 def _count_checks(counts: Mapping[str, pl.Expr]) -> list[Check]:
     """No count is NaN, infinite or negative, and no more children died than were born.
 
@@ -385,6 +401,7 @@ def cd_ceb_cube(
     max_cells: int | None = None,
     bins: Bins | None = None,
     null_values: Sequence[str] = NA_VALUES,
+    weighted: bool = False,
 ) -> pl.DataFrame:
     """Children died / children ever born for every cut of the survey dimensions.
 
@@ -412,6 +429,11 @@ def cd_ceb_cube(
     own cell, it is not counted as a null by the report, and a column of numbers holding it is
     ordered as strings.
 
+    ``weighted`` applies the women's sample weight, the column ``WEIGHT`` divided by 1,000,000, as
+    ``weight`` does in ``ratio_cube``: ``numerator`` and ``denominator`` are Float64 weighted sums
+    and ``weight_sum`` follows ``rows``. A null weight follows ``null_measures`` (``"zero"`` raises
+    for it) and a NaN, infinite or negative one ``on_invalid``.
+
     ``max_cuts`` and ``max_cells`` are the limits of ``ratio_cube``. With ``min_rows == 1``, too
     many cuts are refused before either file is read.
 
@@ -433,6 +455,7 @@ def cd_ceb_cube(
         max_cells=max_cells,
         bins=bins,
         null_values=null_values,
+        weighted=weighted,
     )
     return collect_cube(blocks)
 
@@ -451,6 +474,7 @@ def iter_cd_ceb_cube(
     max_cells: int | None = None,
     bins: Bins | None = None,
     null_values: Sequence[str] = NA_VALUES,
+    weighted: bool = False,
 ) -> Iterator[pl.DataFrame]:
     """``cd_ceb_cube`` one block at a time, as ``iter_ratio_cube`` is to ``ratio_cube``.
 
@@ -469,20 +493,29 @@ def iter_cd_ceb_cube(
     # A fraction fails here, once per column. In the many expressions of the checks it would fail
     # several times at once, and then polars' threads can panic on stderr.
     everyone.select(read.values()).collect()
-    kept, counts = apply_policies(
-        everyone, _WOMEN_COUNTS, null_measures, on_invalid, _count_checks(read)
-    )
+    weight = WEIGHT if weighted else None
+    measures: tuple[str, ...] = _WOMEN_COUNTS
+    checks = _count_checks(read)
+    if weighted:
+        everyone = _scale_weight(everyone)
+        measures, checks = (*measures, WEIGHT), [*checks, *weight_checks(WEIGHT)]
+    kept, counts = apply_policies(everyone, measures, null_measures, on_invalid, checks, weight)
     # Read as numbers again: without the women left out, a column may hold only whole numbers.
     women = kept.with_columns(_counts(kept).values())
-    for summed in ((DENOMINATOR,), _DEATH_COLUMNS):
-        check_sum_range(women, summed)
+    if weighted:  # weighted sums are Float64, so sons + daughters is too, and cannot wrap
+        women = women.with_columns(pl.col(_DEATH_COLUMNS).cast(pl.Float64))
+    else:
+        for summed in ((DENOMINATOR,), _DEATH_COLUMNS):
+            check_sum_range(women, summed)
     joined = join_women_households(women, households)
     depth = validate_inputs(
-        joined.collect_schema(), dimensions, NUMERATOR, DENOMINATOR, max_dims, min_rows
+        joined.collect_schema(), dimensions, NUMERATOR, DENOMINATOR, max_dims, min_rows, weight
     )
     unmatched = _check_matches(everyone, households, require_match)
     dims = tuple(dimensions)
-    finest = finest_grain(order_number_text(joined, dims), dims, NUMERATOR, DENOMINATOR, bins)
+    finest = finest_grain(
+        order_number_text(joined, dims), dims, NUMERATOR, DENOMINATOR, bins, weight
+    )
     if logger.isEnabledFor(logging.INFO):
         _log_report(everyone, households, unmatched, counts, finest, dims)
     return cube_blocks(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))

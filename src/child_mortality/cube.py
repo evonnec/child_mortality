@@ -33,6 +33,9 @@ CUT_SEPARATOR = "|"
 _MEASURES = ("rows", "numerator", "denominator")
 # Rows of the source in a rolled-up cell; the separator keeps it apart from every dimension name.
 _GROUPS = f"{CUT_SEPARATOR}groups"
+# The sum of the weights inside a weighted cube, written out as "weight_sum". Likewise apart from
+# every dimension name, because without weights a dimension may be called "weight_sum".
+_WEIGHT = f"{CUT_SEPARATOR}weight_sum"
 _NOT_FINITE = "is NaN or infinite"
 # Text that reads as a plain integer or decimal: digits, with an optional sign and point.
 _PLAIN_NUMBER = r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$"
@@ -168,6 +171,7 @@ def ratio_cube(
     max_cuts: int | None = None,
     max_cells: int | None = None,
     bins: Bins | None = None,
+    weight: str | None = None,
 ) -> pl.DataFrame:
     """Compute ``sum(numerator) / sum(denominator)`` for every cell of every cut.
 
@@ -206,6 +210,15 @@ def ratio_cube(
     out. ``"warn"`` keeps it, so a NaN makes the ratio of its cells NaN. For ``"drop"`` and
     ``"warn"`` the number of affected rows is logged at WARNING. A null is not invalid.
 
+    ``weight`` names a numeric column of row weights, and ``ratio`` becomes
+    ``sum(weight * numerator) / sum(weight * denominator)``. ``numerator`` and ``denominator`` are
+    then those two weighted sums, Float64, and a column ``weight_sum`` (Float64), the sum of the
+    weights of the rows counted, follows ``rows``. ``rows``, and so ``min_rows``, stay unweighted:
+    they count rows, not an effective sample size. The weight column cannot be a dimension or a
+    measure, and no dimension may then be called ``weight_sum``. A weight of 0 is allowed. A null
+    weight follows ``null_measures``, except that ``"zero"`` raises for it, and a NaN, infinite or
+    negative one follows ``on_invalid``.
+
     ``max_cuts`` and ``max_cells`` bound the cuts with a returned cell and the returned cells;
     None (default) is no limit. A cube over a limit raises instead of being returned in part.
     With ``min_rows == 1`` the number of cuts is known from the arguments, so too many are refused
@@ -232,6 +245,7 @@ def ratio_cube(
         max_cuts=max_cuts,
         max_cells=max_cells,
         bins=bins,
+        weight=weight,
     )
     return collect_cube(blocks)
 
@@ -249,6 +263,7 @@ def iter_ratio_cube(
     max_cuts: int | None = None,
     max_cells: int | None = None,
     bins: Bins | None = None,
+    weight: str | None = None,
 ) -> Iterator[pl.DataFrame]:
     """``ratio_cube`` one block at a time: a frame for each cut that has a cell, in output order.
 
@@ -266,19 +281,18 @@ def iter_ratio_cube(
     """
     lazy = data.lazy()
     depth = validate_inputs(
-        lazy.collect_schema(), dimensions, numerator, denominator, max_dims, min_rows
+        lazy.collect_schema(), dimensions, numerator, denominator, max_dims, min_rows, weight
     )
     check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
     check_bins(dimensions, bins)
     dims = tuple(dimensions)
-    rows, counts = apply_policies(
-        lazy,
-        (numerator, denominator),
-        null_measures,
-        on_invalid,
-        [finite_check(numerator), finite_check(denominator)],
-    )
-    finest = finest_grain(rows, dims, numerator, denominator, bins)
+    measures: Cut = (numerator, denominator)
+    checks = [finite_check(numerator), finite_check(denominator)]
+    if weight is not None:
+        measures = (*measures, weight)
+        checks += weight_checks(weight)
+    rows, counts = apply_policies(lazy, measures, null_measures, on_invalid, checks, weight)
+    finest = finest_grain(rows, dims, numerator, denominator, bins, weight)
     if logger.isEnabledFor(logging.INFO):
         logger.info("rows read: %s", f"{counts.rows:,}")
         log_row_report(logger, counts, finest, dims)
@@ -310,7 +324,8 @@ def cube_blocks(
             for node in sorted(parts, key=lambda n: (len(n), n)):
                 yield parts.pop(node)
     tally.summary()
-    return empty_cube(dims, finest.schema["numerator"], finest.schema["denominator"])
+    schema = finest.schema
+    return empty_cube(dims, schema["numerator"], schema["denominator"], _WEIGHT in schema)
 
 
 def or_empty(blocks: Iterator[pl.DataFrame]) -> Iterator[pl.DataFrame]:
@@ -336,6 +351,7 @@ def validate_inputs(
     denominator: str,
     max_dims: int | None,
     min_rows: int,
+    weight: str | None = None,
 ) -> int:
     """Check the arguments against ``schema``; return the resolved ``max_dims``."""
     if max_dims is not None:
@@ -350,13 +366,20 @@ def validate_inputs(
         raise ValueError(f"dimension names must not contain {CUT_SEPARATOR!r}: {bad}")
     if clash := [d for d in dimensions if d in _RESERVED]:
         raise ValueError(f"dimension names clash with output columns: {clash}")
-    if missing := [c for c in (*dimensions, numerator, denominator) if c not in schema]:
+    if weight is not None and "weight_sum" in dimensions:
+        raise ValueError("dimension names clash with output columns: ['weight_sum']")
+    weights = [] if weight is None else [weight]
+    used = (*dimensions, numerator, denominator, *weights)
+    if missing := [c for c in used if c not in schema]:
         raise ValueError(f"columns not found in data: {sorted(set(missing))}")
-    for name in (numerator, denominator):
+    for name in (numerator, denominator, *weights):
         if not schema[name].is_numeric():
             raise ValueError(f"column {name!r} must be numeric, not {schema[name]}")
         if name in dimensions:
-            raise ValueError(f"column {name!r} cannot be both a measure and a dimension")
+            role = "the weight" if name == weight else "a measure"
+            raise ValueError(f"column {name!r} cannot be both {role} and a dimension")
+    if weight in (numerator, denominator):
+        raise ValueError(f"column {weight!r} cannot be both the weight and a measure")
     depth = len(dimensions) if max_dims is None else max_dims
     if not 1 <= depth <= len(dimensions):
         raise ValueError(f"max_dims must be between 1 and {len(dimensions)}, got {max_dims}")
@@ -449,12 +472,18 @@ def finite_check(name: str, value: pl.Expr | None = None) -> Check:
     return (f"column {name!r} {_NOT_FINITE}", number.is_finite().not_())
 
 
+def weight_checks(name: str) -> list[Check]:
+    """A weight is finite and not negative; 0 is allowed."""
+    return [finite_check(name), (f"column {name!r} is negative", column(name) < 0)]
+
+
 def apply_policies(
     data: pl.LazyFrame,
     measures: Cut,
     null_measures: NullMeasures,
     on_invalid: OnInvalid,
     checks: Sequence[Check],
+    weight: str | None = None,
 ) -> tuple[pl.LazyFrame, Counts]:
     """Apply ``null_measures`` to null measures and ``on_invalid`` to rows that fail a check.
 
@@ -463,13 +492,17 @@ def apply_policies(
     An error names each column, its number of rows and the first one, a 1-based position in
     ``data`` (for a CSV, the data row, not counting the header).
 
-    Each integer measure must be small enough to sum as Int64 over the rows left. A measure can
-    still be text, with checks that read it as a number: then the caller converts the rows left,
-    so that their type does not depend on the rows dropped, and calls ``check_sum_range``.
+    ``weight`` is the one of ``measures`` that weighs the rows, if any. ``"zero"`` raises for a
+    null in it: a row of weight 0 would count in ``rows`` and add nothing to either sum.
+
+    Without a weight, each integer measure must be small enough to sum as Int64 over the rows left
+    (weighted sums are Float64). A measure can still be text, with checks that read it as a number:
+    then the caller converts the rows left, so that their type does not depend on the rows dropped,
+    and calls ``check_sum_range``.
 
     Raises:
-        ValueError: if a policy is unknown, or it is ``"error"`` and a row needs it, or an integer
-            measure is too large to sum.
+        ValueError: if a policy is unknown, or it is ``"error"`` and a row needs it, or a weight
+            is null under ``"zero"``, or an integer measure is too large to sum.
     """
     if null_measures not in _NULL_POLICIES:
         raise ValueError(f"null_measures must be one of {_NULL_POLICIES}, got {null_measures!r}")
@@ -485,7 +518,7 @@ def apply_policies(
     flags = {f"null{i}": flag for i, flag in enumerate(missing)}
     flags |= {f"invalid{i}": flag for i, flag in enumerate(failing)}
     schema = data.collect_schema()
-    integers = [m for m in measures if schema[m].is_integer()]
+    integers = [m for m in measures if weight is None and schema[m].is_integer()]
     stats = (
         data.select(
             pl.len().alias("rows"),
@@ -509,10 +542,15 @@ def apply_policies(
             if stats[f"{kind}{i}.count"]
         )
 
+    nulls = found("null", [f"column {m!r} is null" for m in measures])
+    null_weight = weight is not None and bool(stats[f"null{measures.index(weight)}.count"])
     if stats["null"] and null_measures == "error":
-        nulls = found("null", [f"column {m!r} is null" for m in measures])
+        ways = "'drop'" if null_weight else "'drop' or 'zero'"
+        raise ValueError(f"{nulls}; set null_measures (CLI: --null-measures) to {ways} to proceed")
+    if null_weight and null_measures == "zero":
         raise ValueError(
-            f"{nulls}; set null_measures (CLI: --null-measures) to 'drop' or 'zero' to proceed"
+            f"{nulls}; a null weight cannot be counted as 0, so set null_measures"
+            " (CLI: --null-measures) to 'drop' to leave those rows out"
         )
     invalid = found("invalid", list(rules))
     if invalid and on_invalid == "error":
@@ -608,13 +646,19 @@ def _rows(count: int) -> str:
 
 
 def finest_grain(
-    data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str, bins: Bins | None = None
+    data: pl.LazyFrame,
+    dims: Cut,
+    numerator: str,
+    denominator: str,
+    bins: Bins | None = None,
+    weight: str | None = None,
 ) -> pl.DataFrame:
     """Aggregate once to every distinct dimension combination: rows, numerator, denominator.
 
     The policies for nulls and invalid values have been applied to ``data`` already. An integer
     measure becomes Int64, any other Float64. A dimension in ``bins`` becomes an Enum of its
-    intervals.
+    intervals. With ``weight`` the two sums are of weight times measure, Float64, and the sum of
+    the weights is kept as well.
 
     Raises:
         ValueError: if a dimension to be binned holds anything but numbers.
@@ -622,10 +666,16 @@ def finest_grain(
     schema = data.collect_schema()
     bins = bins or {}
     _check_binnable(data, schema, list(bins))
-    measures = [
-        column(name).cast(pl.Int64 if schema[name].is_integer() else pl.Float64).alias(alias)
-        for name, alias in ((numerator, "numerator"), (denominator, "denominator"))
-    ]
+    named = ((numerator, "numerator"), (denominator, "denominator"))
+    if weight is None:
+        measures = [
+            column(name).cast(pl.Int64 if schema[name].is_integer() else pl.Float64).alias(alias)
+            for name, alias in named
+        ]
+    else:
+        factor = column(weight).cast(pl.Float64)
+        measures = [(column(name).cast(pl.Float64) * factor).alias(alias) for name, alias in named]
+        measures.append(factor.alias(_WEIGHT))
     finest = (
         data.select(
             *[_bin(d, schema[d], bins[d]) if d in bins else _key(d, schema[d]) for d in dims],
@@ -634,8 +684,7 @@ def finest_grain(
         .group_by(_keys(dims))
         .agg(
             pl.len().cast(pl.Int64).alias("rows"),
-            pl.col("numerator").sum(),
-            pl.col("denominator").sum(),
+            *[pl.col(measure.meta.output_name()).sum() for measure in measures],
         )
         .collect()
     )
@@ -755,12 +804,18 @@ def order_number_text(data: pl.LazyFrame, names: Sequence[str]) -> pl.LazyFrame:
     return data.with_columns(enums)
 
 
+def _summed_columns(source: pl.DataFrame) -> tuple[str, ...]:
+    """The columns of a source that a roll-up adds up."""
+    return (*_MEASURES, _WEIGHT) if _WEIGHT in source.columns else _MEASURES
+
+
 def roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
     """Sum the measures of ``source`` (finest grain or a subset of it) over the cut's cells.
 
     Also counts the rows of ``source`` in each cell: what a restriction to the cell keeps.
     """
-    return source.group_by(_keys(cut)).agg(pl.col(*_MEASURES).sum(), pl.len().alias(_GROUPS))
+    sums = pl.col(*_summed_columns(source)).sum()
+    return source.group_by(_keys(cut)).agg(sums, pl.len().alias(_GROUPS))
 
 
 def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl.DataFrame:
@@ -817,7 +872,7 @@ def walk_cuts(
             if children:  # no restriction for a cut whose children are all ruled out
                 # Every cut below this one adds only dims of candidate children (its sub-cut
                 # "this cut + that dim" must be frequent), so the other columns are dropped.
-                kept = (*(dims[i] for i in children), *cut, *_MEASURES)
+                kept = (*(dims[i] for i in children), *cut, *_summed_columns(source))
                 child_source = source.select(_keys(kept))
                 # A semi-join costs about one roll-up of the source and saves each child's roll-up
                 # the rows it drops: make it only when that adds up to at least its cost.
@@ -846,6 +901,7 @@ def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
             for d in dims
         ],
         pl.col("rows"),
+        *([pl.col(_WEIGHT).alias("weight_sum")] if _WEIGHT in schema else []),
         pl.col("numerator"),
         pl.col("denominator"),
         pl.when(pl.col("denominator") != 0)
@@ -859,6 +915,7 @@ def empty_cube(
     dims: Cut,
     numerator: pl.DataType | type[pl.DataType],
     denominator: pl.DataType | type[pl.DataType],
+    weighted: bool = False,
 ) -> pl.DataFrame:
     """An empty frame with the output schema."""
     return pl.DataFrame(
@@ -867,6 +924,7 @@ def empty_cube(
             "cut": pl.String,
             **dict.fromkeys(dims, pl.String),
             "rows": pl.Int64,
+            **({"weight_sum": pl.Float64} if weighted else {}),
             "numerator": numerator,
             "denominator": denominator,
             "ratio": pl.Float64,
