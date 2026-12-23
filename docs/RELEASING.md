@@ -65,8 +65,8 @@ pre-releases on GitHub.
 
    While the tag does not exist, `verify` checks `main` as if it were tagged `vX.Y.Z` and says so
    in the log and the job summary. Then the whole CI workflow runs on that commit. `release` and
-   `publish-pypi` must show as skipped. `gh` can only pass `dry_run` once the `release.yml` that
-   declares it is on `main`.
+   `publish-pypi` must show as skipped. Always pass `--ref main`: GitHub runs the `release.yml` of
+   the branch you name, and one from before `dry_run` existed releases for real.
 5. Tag and push:
 
    ```sh
@@ -91,8 +91,9 @@ Four jobs run in order; a failure stops the rest.
 
 1. `verify` (`contents: read`): checks out `main` with full history and tags, then the tagged
    commit (in a dry run of a tag that does not exist yet, `main`). Fails if the tag is not
-   `vMAJOR.MINOR.PATCH[aN|bN|rcN]`, differs from `v` + `uv version --short`, or points at a commit
-   that is not an ancestor of `origin/main`, or does not exist in a real run. Nothing is built or installed for a bad tag.
+   `vMAJOR.MINOR.PATCH[aN|bN|rcN]`, differs from `v` + `uv version --short`, points at a commit
+   that is not an ancestor of `origin/main`, or, in a real run, does not exist. Nothing is built
+   or installed for a bad tag.
 2. `ci` (`contents: read`): calls `ci.yml` as a reusable workflow on the tagged commit. That is
    lint, lockfile, format and type checks, tests on Linux, macOS and Windows, tests at the lowest
    supported polars, then the build job: it builds the sdist and wheel, checks the wheel contents

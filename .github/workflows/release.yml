@@ -53,7 +53,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       # The inverse of the condition on release and publish-pypi.
-      DRY_RUN: ${{ !(github.event_name == 'push' || inputs.dry_run == false) }}
+      DRY_RUN: ${{ !(github.event_name == 'push' || github.event.inputs.dry_run == 'false') }}
     outputs:
       sha: ${{ steps.version.outputs.sha }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -124,8 +124,9 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [verify, ci]
-    # Only a tag push, or a manual run with dry_run turned off.
-    if: github.event_name == 'push' || inputs.dry_run == false
+    # Only a tag push, or a manual run with dry_run turned off. This compares the string form,
+    # because a missing value would pass `inputs.dry_run == false` (null equals false).
+    if: github.event_name == 'push' || github.event.inputs.dry_run == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -153,7 +154,9 @@ jobs:
   # Opt-in. One-time setup is in docs/RELEASING.md. Publishes the exact files CI built.
   publish-pypi:
     name: Publish to PyPI
-    if: vars.PUBLISH_TO_PYPI == 'true' && (github.event_name == 'push' || inputs.dry_run == false)
+    if: >-
+      vars.PUBLISH_TO_PYPI == 'true' &&
+      (github.event_name == 'push' || github.event.inputs.dry_run == 'false')
     needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
