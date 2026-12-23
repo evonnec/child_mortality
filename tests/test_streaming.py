@@ -220,14 +220,52 @@ def test_a_file_holds_the_whole_cube(
         assert pl.read_parquet_schema(out) == expected.schema
 
 
+@pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt])
 @pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
-def test_a_failure_part_way_through_the_blocks_leaves_no_file(tmp_path: Path, name: str) -> None:
+def test_a_failure_part_way_through_the_blocks_keeps_the_previous_file(
+    tmp_path: Path, name: str, error: type[BaseException]
+) -> None:
     def blocks() -> Iterator[pl.DataFrame]:
         yield rows(0, 5000)
-        raise ValueError("limit passed")
+        raise error("limit passed")
 
+    out = tmp_path / name
+    out.write_bytes(b"previous")
     # repeated: a Parquet file created after the clean-up showed up in about one run of ten
     for _ in range(50):
-        with pytest.raises(ValueError, match=r"^limit passed$"):
-            write_cube(blocks(), tmp_path / name)
+        with pytest.raises(error, match=r"^limit passed$"):
+            write_cube(blocks(), out)
+    assert list(tmp_path.iterdir()) == [out]
+    assert out.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
+def test_a_second_interrupt_in_the_clean_up_still_removes_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """One Ctrl-C raises KeyboardInterrupt from polars and again while that one is handled."""
+    remove = Path.unlink
+    interrupts = [KeyboardInterrupt()]
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if interrupts:
+            raise interrupts.pop()
+        remove(self, missing_ok=missing_ok)
+
+    def blocks() -> Iterator[pl.DataFrame]:
+        yield rows(0, 5000)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(KeyboardInterrupt):
+        write_cube(blocks(), tmp_path / name)
+    assert interrupts == []
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_output_may_be_the_input(tmp_path: Path) -> None:
+    argv = small_argv(tmp_path)  # reads in.csv, which must be read in full before it is replaced
+    assert main([*argv, "-o", str(tmp_path / "in.csv")]) == 0
+    frame = table().with_columns(pl.col("num", "den").cast(pl.Float64))
+    expected = ratio_cube(frame, DIMS, "num", "den").write_csv()
+    assert (tmp_path / "in.csv").read_bytes() == expected.encode()

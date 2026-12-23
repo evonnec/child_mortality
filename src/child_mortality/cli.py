@@ -184,7 +184,13 @@ def write_cube(cube: pl.DataFrame | Iterable[pl.DataFrame], output: Path | None)
             shutil.copymode(target, temporary)  # an existing file keeps its permissions
         temporary.replace(target)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except KeyboardInterrupt:
+            # One Ctrl-C raises this twice: from the polars call it stops, and then from Python's
+            # own signal handler, which runs as soon as the first is being handled.
+            temporary.unlink(missing_ok=True)
+            raise
         raise
 
 
