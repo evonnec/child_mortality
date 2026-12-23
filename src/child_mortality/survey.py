@@ -1,6 +1,7 @@
 """Under-5 mortality proxy from household surveys: CD/CEB = children died / children ever born."""
 
 import csv
+import errno
 import os
 from collections.abc import Sequence
 from pathlib import Path
@@ -39,8 +40,12 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
 
     Raises:
         ValueError: if a row has more fields than the header.
+        IsADirectoryError: if ``path`` is a directory.
     """
-    name = os.fspath(path)
+    # Expand "~" exactly as polars does, so that the checks here look at the file polars reads.
+    name = os.path.expanduser(path)  # noqa: PTH111 (the Path method raises for "~name.csv")
+    if Path(name).is_dir():  # polars would read and concatenate every file in it
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), name)
     try:
         frame = pl.scan_csv(
             name,

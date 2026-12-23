@@ -68,9 +68,9 @@ problem 1 (every cut of the first k dimensions), pass those k dimensions with `-
 Any CSV works with `ratio-cube`. `-d` is repeatable; `--numerator` and `--denominator` name the
 measure columns; every other column is read as a string, and `NA` or empty values are null. A row
 with more fields than the header (often an unquoted comma in a value) is an error. A file name is
-taken as it is written: `*`, `?` and `[...]` in it are not patterns. For example, the share of
-household members who are children under 5, cut by residence, electricity and radio, keeping only
-cells with at least 50 households:
+taken as it is written: `*`, `?` and `[...]` in it are not patterns, and a directory is an error.
+For example, the share of household members who are children under 5, cut by residence, electricity
+and radio, keeping only cells with at least 50 households:
 
 ```sh
 uv run child-mortality ratio-cube data/household.csv \

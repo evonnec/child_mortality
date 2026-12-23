@@ -7,10 +7,12 @@ and nothing on stdout; no traceback may escape ``main``.
 import gzip
 import hashlib
 import io
+import os
 import random
 import re
 import sys
 import tracemalloc
+from errno import EISDIR
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +79,44 @@ def test_missing_input_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
 
 def test_input_is_a_directory(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert_clean_failure(capsys, main(ratio_argv(tmp_path)))
+
+
+def directory_error(path: str) -> str:
+    return f"child-mortality: error: {IsADirectoryError(EISDIR, os.strerror(EISDIR), path)}"
+
+
+@pytest.mark.parametrize("home", [False, True], ids=["plain", "tilde"])
+def test_a_directory_of_csvs_is_not_concatenated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, home: bool
+) -> None:
+    (tmp_path / "in").mkdir()
+    for name in ("one.csv", "two.csv"):
+        write_text(tmp_path / "in" / name, csv_text(RC_HEADER, [("x", "p", "1", "2")]))
+    for variable in ("HOME", "USERPROFILE"):  # POSIX, Windows
+        monkeypatch.setenv(variable, str(tmp_path))
+    path = Path("~", "in") if home else tmp_path / "in"
+    line = assert_clean_failure(capsys, main(ratio_argv(path)))
+    assert line == directory_error(str(tmp_path / "in"))
+
+
+@pytest.mark.parametrize("directory", ["women", "households"])
+def test_a_survey_directory_is_not_concatenated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], directory: str
+) -> None:
+    """Each directory holds one good file, so reading it would succeed."""
+    for name in ("women", "households"):
+        (tmp_path / name).mkdir()
+    women = write_indexed_csv(
+        tmp_path / "women" / "w.csv", WOMEN_HEADER, [("1", "1", "20-24", "4", "1", "0")]
+    )
+    houses = write_indexed_csv(
+        tmp_path / "households" / "h.csv", HOUSEHOLD_HEADER, [("1", "1", "Urban", "40")]
+    )
+    paths = {"women": women, "households": houses}
+    paths[directory] = paths[directory].parent
+    argv = ["cd-ceb", "--women", str(paths["women"]), "--households", str(paths["households"])]
+    line = assert_clean_failure(capsys, main([*argv, "-d", "Type of place of residence"]))
+    assert line == directory_error(str(paths[directory]))
 
 
 def test_zero_byte_input(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
