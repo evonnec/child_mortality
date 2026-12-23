@@ -10,7 +10,7 @@ import pytest
 from child_mortality.cli import main
 from child_mortality.cube import iter_ratio_cube, ratio_cube
 from child_mortality.survey import cd_ceb_cube
-from conftest import DATA_DIR
+from conftest import DATA_DIR, needs_data
 from mock_helpers import write_text
 
 WATER = "Time to get to water source (minutes)"
@@ -115,6 +115,7 @@ def test_a_value_that_is_no_number_cannot_be_binned(values: pl.Series, message: 
         cube(values, [1])
 
 
+@needs_data
 @pytest.mark.parametrize("min_rows", [1, 30])
 def test_binned_water_time_on_the_survey(min_rows: int) -> None:
     out = cd_ceb_cube(
@@ -161,6 +162,7 @@ def test_cli_checks_the_bins_before_it_reads_the_file(
     assert "absent.csv" not in error
 
 
+@needs_data
 def test_cli_cd_ceb_bin(capsys: pytest.CaptureFixture[str]) -> None:
     files = ["--women", str(DATA_DIR / "women.csv"), "--households"]
     files.append(str(DATA_DIR / "household.csv"))

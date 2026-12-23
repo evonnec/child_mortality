@@ -9,6 +9,7 @@ import polars as pl
 import pytest
 
 from child_mortality.cli import main
+from conftest import needs_data
 
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -37,6 +38,7 @@ def test_readme_has_cli_examples() -> None:
     assert {command[0] for command in cli_commands()} == {"cd-ceb", "ratio-cube"}
 
 
+@needs_data
 @pytest.mark.parametrize("argv", cli_commands(), ids=lambda argv: " ".join(argv)[:60])
 def test_readme_cli_command_runs(
     argv: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -53,6 +55,7 @@ def test_readme_cli_command_runs(
         assert cube.height > 0
 
 
+@needs_data
 @pytest.mark.parametrize("source", code_blocks("python"), ids=lambda s: s.splitlines()[0][:60])
 def test_readme_python_snippet_runs(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(ROOT)

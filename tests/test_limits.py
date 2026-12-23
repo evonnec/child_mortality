@@ -11,7 +11,7 @@ import pytest
 from child_mortality import cd_ceb_cube, ratio_cube
 from child_mortality.cli import _build_parser, main
 from child_mortality.survey import DIMENSIONS
-from conftest import DATA_DIR
+from conftest import DATA_DIR, NO_DATA, needs_data
 from mock_helpers import observe, run_cli, write_text
 
 # a and b each have one value in three rows and another in one, so min_rows=2 prunes some cells
@@ -111,6 +111,8 @@ def test_a_wrong_argument_is_reported_before_the_cut_count(
     arguments: dict[str, Any] = {"dimensions": DIMS, "max_cuts": 1, **kwargs}
     with pytest.raises(ValueError, match=match):
         ratio_cube(FRAME, numerator="num", denominator="den", **arguments)
+    if not DATA_DIR.is_dir():
+        pytest.skip(NO_DATA)
     # here the cuts are counted first, before the files are read
     arguments["dimensions"] = [DIMENSIONS["ab".index(d)] for d in arguments["dimensions"]]
     with pytest.raises(ValueError, match=match):
@@ -137,6 +139,7 @@ def test_cli_max_cuts_reaches_the_walk(tmp_path: Path, capsys: pytest.CaptureFix
     assert run.err.startswith("child-mortality: error: stopped at 2 cuts with a frequent cell")
 
 
+@needs_data
 def test_survey_limits_reach_the_walk() -> None:
     with pytest.raises(ValueError, match="max_cells=10"):
         cd_ceb_cube(*SURVEY, max_dims=1, max_cells=10)

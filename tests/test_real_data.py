@@ -18,12 +18,14 @@ from child_mortality.survey import (
     load_households,
     load_women,
 )
-from conftest import DATA_DIR, assert_matches_oracle, naive_cube, ratio_matches
+from conftest import DATA_DIR, assert_matches_oracle, naive_cube, needs_data, ratio_matches
 
 WOMEN = DATA_DIR / "women.csv"
 HOUSEHOLDS = DATA_DIR / "household.csv"
 OVERALL_CD_CEB = 0.20189301107073437
 AGE = "Age in 5-year groups"
+
+pytestmark = needs_data
 
 
 def read_rows(path: Path) -> list[dict[str, str]]:

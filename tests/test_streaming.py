@@ -12,7 +12,7 @@ import pytest
 
 from child_mortality import cd_ceb_cube, iter_cd_ceb_cube, iter_ratio_cube, ratio_cube
 from child_mortality.cli import _write_cube, main
-from conftest import DATA_DIR
+from conftest import DATA_DIR, needs_data
 from mock_helpers import observe, skewed_table, wide_table, write_text
 
 DIMS = ["a", "b", "c", "d"]
@@ -81,6 +81,7 @@ def test_max_cells_raises_after_the_blocks_below_it() -> None:
         next(blocks)
 
 
+@needs_data
 @pytest.mark.parametrize("min_rows", [1, 30])
 def test_the_survey_blocks_are_the_survey_cube(min_rows: int) -> None:
     blocks = list(iter_cd_ceb_cube(*SURVEY, max_dims=2, min_rows=min_rows))

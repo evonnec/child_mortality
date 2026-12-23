@@ -16,7 +16,7 @@ import pytest
 from child_mortality.cli import _read_generic, main
 from child_mortality.cube import ratio_cube
 from child_mortality.survey import cd_ceb_cube, load_households, load_women
-from conftest import DATA_DIR, HOUSEHOLD_HEADER, WOMEN_HEADER, write_indexed_csv
+from conftest import DATA_DIR, HOUSEHOLD_HEADER, WOMEN_HEADER, needs_data, write_indexed_csv
 from mock_helpers import csv_text, write_text
 
 
@@ -73,6 +73,7 @@ def test_enum_order_inside_a_two_dimension_cut() -> None:
     assert out.select("g", "h").rows() == [("low", "x"), ("low", "y"), ("high", "x"), ("high", "y")]
 
 
+@needs_data
 def test_survey_household_size_is_in_numeric_order() -> None:
     out = cd_ceb_cube(
         DATA_DIR / "women.csv",

@@ -83,8 +83,9 @@ Four jobs run in order; a failure stops the rest.
 2. `ci` (`contents: read`): calls `ci.yml` as a reusable workflow on the tagged commit. That is
    lint, lockfile, format and type checks, tests on Linux, macOS and Windows, tests at the lowest
    supported polars, then the build job: it builds the sdist and wheel, checks the wheel contents
-   (`py.typed` present, no `tests/` or `data/`), installs the wheel in a fresh venv and runs the CLI,
-   and uploads `dist/`. A wheel that fails any of this cannot be released.
+   (`py.typed` present, no `tests/` or `data/`) and the sdist contents (`tests/` but no `data/`;
+   the tests that need the survey files skip themselves there), installs the wheel in a fresh venv
+   and runs the CLI, and uploads `dist/`. A build that fails any of this cannot be released.
 3. `release` (the only job with `contents: write`): downloads that `dist/` artifact and creates the
    GitHub Release with generated notes and the files attached. Pre-releases are marked as such. It
    runs no project code: no dependency install, no tests, no build.

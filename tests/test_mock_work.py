@@ -43,7 +43,7 @@ from child_mortality.survey import (
     load_households,
     load_women,
 )
-from conftest import DATA_DIR, assert_matches_oracle, naive_cube
+from conftest import DATA_DIR, assert_matches_oracle, naive_cube, needs_data
 from mock_helpers import (
     RunawayError,
     Work,
@@ -87,6 +87,7 @@ def survey_runs() -> dict[int, SurveyRun]:
     return runs
 
 
+@needs_data
 def test_exhaustive_run_rolls_up_each_cut_once_without_joins(
     survey_runs: dict[int, SurveyRun],
 ) -> None:
@@ -95,6 +96,7 @@ def test_exhaustive_run_rolls_up_each_cut_once_without_joins(
     assert exhaustive.rollup_calls == 2**9 - 1
 
 
+@needs_data
 def test_survey_cell_counts_match_the_readme(survey_runs: dict[int, SurveyRun]) -> None:
     """#6: the README figures for the survey cube, so a rewrite cannot change the output."""
     assert sum(survey_runs[1].cells_per_size) == 1_546_271
@@ -102,6 +104,7 @@ def test_survey_cell_counts_match_the_readme(survey_runs: dict[int, SurveyRun]) 
     assert sum(survey_runs[30].cells_per_size) == 11_706
 
 
+@needs_data
 def test_pruning_shrinks_rollup_input_on_survey_data(survey_runs: dict[int, SurveyRun]) -> None:
     """Implied by #4's 75% bound. Today 30%, #4's prototype 42%, no restriction (today) 98%."""
     exhaustive, at30, at100 = (survey_runs[t].work for t in (1, 30, 100))
@@ -110,6 +113,7 @@ def test_pruning_shrinks_rollup_input_on_survey_data(survey_runs: dict[int, Surv
     assert at30.rollup_calls < exhaustive.rollup_calls
 
 
+@needs_data
 def test_total_rows_scanned_at_min_rows_30_at_most_75_percent(
     survey_runs: dict[int, SurveyRun],
 ) -> None:
