@@ -162,7 +162,7 @@ invalid even if the daughters' count is missing). A row with both a null and an 
 counted as both and dropped once.
 
 The household file also has some of the women's columns (country code and phase, ultimate area
-unit, month and year of interview, and so on). A dimension with such a name, say
+unit, month and year of interview). A dimension with such a name, say
 `-d "Month of interview"`, is the woman's copy; the household's copy is named with the suffix
 `_household`. The two can differ.
 
