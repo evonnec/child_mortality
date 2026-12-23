@@ -43,12 +43,23 @@ class Counts(NamedTuple):
 def column(name: str) -> pl.Expr:
     """The column called ``name``, whatever the name looks like.
 
-    ``pl.col``, and the string forms of ``select``, ``group_by``, ``sort`` and ``join``, read "*"
-    as every column and "^...$" as a regular expression, so a caller's name goes through here.
+    ``pl.col`` reads "*" as every column and "^...$" as a regular expression, so a caller's name
+    goes through here.
     """
-    if name == "*" or (name.startswith("^") and name.endswith("$")):
-        return pl.selectors.by_name(name)
-    return pl.col(name)
+    return pl.selectors.by_name(name) if _is_pattern(name) else pl.col(name)
+
+
+def _is_pattern(name: str) -> bool:
+    """Whether polars would read ``name`` as more than the one column."""
+    return name == "*" or (name.startswith("^") and name.endswith("$"))
+
+
+def _keys(names: Sequence[str]) -> list[str | pl.Expr]:
+    """``names`` for ``select``, ``group_by``, ``sort`` and ``join``, which read patterns too.
+
+    Plain names stay strings: polars 2.0 is much slower with expressions, over many small cuts.
+    """
+    return [column(name) if _is_pattern(name) else name for name in names]
 
 
 def ratio_cube(
@@ -291,7 +302,7 @@ def finest_grain(
             column(numerator).cast(pl.Float64).alias("numerator"),
             column(denominator).cast(pl.Float64).alias("denominator"),
         )
-        .group_by([column(d) for d in dims])
+        .group_by(_keys(dims))
         .agg(
             pl.len().cast(pl.Int64).alias("rows"),
             pl.col("numerator").sum(),
@@ -306,9 +317,7 @@ def roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
 
     Also counts the rows of ``source`` in each cell: what a restriction to the cell keeps.
     """
-    return source.group_by([column(d) for d in cut]).agg(
-        pl.col(*_MEASURES).sum(), pl.len().alias(_GROUPS)
-    )
+    return source.group_by(_keys(cut)).agg(pl.col(*_MEASURES).sum(), pl.len().alias(_GROUPS))
 
 
 def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl.DataFrame:
@@ -318,7 +327,7 @@ def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl
     everything outside them is dead weight for every cut below this one in the walk.
     """
     # nulls_equal: a missing value is a cell of its own, not an unmatched key
-    on = [column(d) for d in cut]
+    on = _keys(cut)
     return source.join(cells.select(on), on=on, how="semi", nulls_equal=True)
 
 
@@ -362,7 +371,7 @@ def walk_cuts(
                 # Every cut below this one adds only dims of candidate children (its sub-cut
                 # "this cut + that dim" must be frequent), so the other columns are dropped.
                 kept = (*(dims[i] for i in children), *cut, *_MEASURES)
-                child_source = source.select(column(name) for name in kept)
+                child_source = source.select(_keys(kept))
                 # A semi-join costs about one roll-up of the source and saves each child's roll-up
                 # the rows it drops: make it only when that adds up to at least its cost.
                 dropped = source.height - cells[_GROUPS].sum()
@@ -376,7 +385,7 @@ def walk_cuts(
 
 def order_cells(cells: pl.DataFrame, cut: Cut) -> pl.DataFrame:
     """Sort a cut's cells by their values ascending, nulls last."""
-    return cells.sort([column(d) for d in cut], nulls_last=True)
+    return cells.sort(_keys(cut), nulls_last=True)
 
 
 def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
