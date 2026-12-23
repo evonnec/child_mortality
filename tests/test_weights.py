@@ -296,6 +296,13 @@ def test_the_survey_weight_cannot_be_a_dimension(tmp_path: Path) -> None:
     assert cd_ceb_cube(*paths, dimensions=[WEIGHT])[WEIGHT].to_list() == ["1000000"]
 
 
+def test_weights_leave_the_cells_of_a_death_count_as_they_are(tmp_path: Path) -> None:
+    paths = survey_files(tmp_path, ("4", "1", "0", "1000000"), ("4", "2", "1", "1000000"))
+    sons = "Sons who have died"
+    for on in (False, True):
+        assert cd_ceb_cube(*paths, dimensions=[sons], weighted=on)[sons].to_list() == ["1", "2"]
+
+
 def test_weighted_deaths_do_not_wrap(tmp_path: Path) -> None:
     half = str(5 * 10**18)  # sons + daughters passes Int64
     paths = survey_files(tmp_path, (half, half, half, "1000000"))

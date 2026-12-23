@@ -502,12 +502,14 @@ def iter_cd_ceb_cube(
     kept, counts = apply_policies(everyone, measures, null_measures, on_invalid, checks, weight)
     # Read as numbers again: without the women left out, a column may hold only whole numbers.
     women = kept.with_columns(_counts(kept).values())
-    if weighted:  # weighted sums are Float64, so sons + daughters is too, and cannot wrap
-        women = women.with_columns(pl.col(_DEATH_COLUMNS).cast(pl.Float64))
-    else:
+    if not weighted:
         for summed in ((DENOMINATOR,), _DEATH_COLUMNS):
             check_sum_range(women, summed)
     joined = join_women_households(women, households)
+    if weighted:  # weighted sums are Float64, so sons + daughters is too, and cannot wrap
+        # only the total: a death count can be a dimension, whose cells must read "1", not "1.0"
+        sons, daughters = (pl.col(name).cast(pl.Float64) for name in _DEATH_COLUMNS)
+        joined = joined.with_columns((sons + daughters).alias(NUMERATOR))
     depth = validate_inputs(
         joined.collect_schema(), dimensions, NUMERATOR, DENOMINATOR, max_dims, min_rows, weight
     )
