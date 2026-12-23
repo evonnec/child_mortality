@@ -77,11 +77,14 @@ uv run child-mortality cd-ceb \
 Any CSV works with `ratio-cube`. `-d` is repeatable; `--numerator` and `--denominator` name the
 measure columns; every other column is read as a string, and `NA` or empty values are null. A row
 with more fields than the header (often an unquoted comma in a value) is an error, and so is a
-header that repeats a name (two unnamed columns included). A file name is taken as it is written:
-`*`, `?` and `[...]` in it are not patterns, and a directory is an error. Column names are taken
-literally too, in the CLI and the library: a column called `*` or `^a.*$` is that one column. For
-example, the share of household members who are children under 5, cut by residence, electricity and
-radio, keeping only cells with at least 50 households:
+header that repeats a name (two unnamed columns included). A measure column whose values are all
+written as whole numbers (digits, with an optional sign) is summed as integers; one with a decimal
+point, an exponent, `NaN` or `inf` anywhere in it, or with no value at all, is summed as floats. A
+whole number that does not fit in a 64-bit integer is an error. A file name is taken as it is
+written: `*`, `?` and `[...]` in it are not patterns, and a directory is an error. Column names are
+taken literally too, in the CLI and the library: a column called `*` or `^a.*$` is that one column.
+For example, the share of household members who are children under 5, cut by residence,
+electricity and radio, keeping only cells with at least 50 households:
 
 ```sh
 uv run child-mortality ratio-cube data/household.csv \
@@ -120,7 +123,7 @@ The cube is written as it is computed, a few thousand rows at a time. So a run t
 of the CSV to stdout: use it only if the exit code is 0. A file given with `-o` never appears in
 part.
 
-Peak memory of the whole CLI process for the nine-dimension survey cube (1,546,271 rows, 313 MB
+Peak memory of the whole CLI process for the nine-dimension survey cube (1,546,271 rows, 307 MB
 of CSV; about 330 MB as one DataFrame), macOS, polars 2.1.0, median of nine runs to the nearest
 5 MB (single runs differ by up to 10 MB, with `--min-rows 2` by 30 MB):
 
@@ -180,7 +183,7 @@ to `ratio_cube`.
 null_measures="error", on_invalid="error", max_cuts=None, max_cells=None)` raises
 `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or equal
 to an output column name, missing columns, a non-numeric measure, a measure that is also a
-dimension, a `max_dims` or `min_rows` that is not an `int` (a float, a bool and a NumPy integer are
+dimension, integer measures too large to sum (see [Output schema](#output-schema)), a `max_dims` or `min_rows` that is not an `int` (a float, a bool and a NumPy integer are
 not), `max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`
 or `on_invalid`, a `max_cuts` or `max_cells` that is neither None nor a positive integer, a cube
 over either limit, or (with the default `"error"` for each) a null or an invalid value in either
@@ -198,6 +201,7 @@ and so are the lines that `--verbose` prints (by `child_mortality.cube`; their r
 | --- | --- | --- |
 | A row has no more fields than the header; the header repeats no name. | every file | error |
 | The numerator and denominator columns are numeric. | `ratio_cube` | error |
+| The absolute values of an integer measure add up to less than 2<sup>63</sup> (`Sons who have died` and `Daughters who have died` together). | both | error |
 | Counts are whole numbers (NaN and infinity: see below). | the women's file | error |
 | No measure is null. | both | `null_measures` |
 | No measure is NaN or infinite. | both | `on_invalid` |
@@ -229,21 +233,34 @@ One row per cell. Columns, in this order:
 | `cut` | String | The cut's dimension names joined with `\|`, in the order given in `dimensions`. |
 | one column per dimension | String | The cell's value (cast to String); null when the dimension is not in the cut. A null for a dimension that *is* in the cut means a missing value; `cut` disambiguates. |
 | `rows` | Int64 | Input rows in the cell, without those left out by `null_measures` or `on_invalid`. |
-| `numerator` | Float64 | Sum of the numerator over the rows counted in `rows` (see `null_measures`). |
-| `denominator` | Float64 | Sum of the denominator over the rows counted in `rows` (see `null_measures`). |
-| `ratio` | Float64 | `numerator / denominator`; null when the denominator is 0. |
+| `numerator` | Int64 or Float64 | Sum of the numerator over the rows counted in `rows` (see `null_measures`). |
+| `denominator` | Int64 or Float64 | Sum of the denominator over the rows counted in `rows` (see `null_measures`). |
+| `ratio` | Float64 | `numerator / denominator`; null when the denominator is exactly 0. |
+
+An integer measure (signed or unsigned, of any width) is summed exactly, as Int64, so a sum of 73
+is written `73` in CSV. A Float or Decimal measure is summed as Float64. Each of the two measures
+has its own type, the same in every cell of a cube and in an empty one. An integer measure whose
+absolute values add up to 2<sup>63</sup> or more is an error rather than a wrapped sum. In
+`cd_ceb_cube` the counts are integers, except that a count column of the women's file holding `NaN`
+or infinity is read as floats, also when `on_invalid="drop"` leaves those rows out.
+
+Float addition depends on its order, so float sums, and the ratios from them, can differ in the last
+digits between runs; integer sums cannot. `ratio` is null only when the denominator is exactly 0: a
+float denominator that should cancel out but leaves about 1e-17 (0.1 + 0.2 - 0.3) gives a huge
+ratio.
 
 Ordering is deterministic: by `cut_size`, then cut in `itertools.combinations(dimensions, k)`
 order, then the cell's values ascending as strings with nulls last. An empty input, or
 `min_rows` larger than the table, returns an empty frame with this schema.
 `ratio_cube(df, ..., min_rows=m)` equals `ratio_cube(df, ..., min_rows=1)` filtered to
-`rows >= m`, including row order.
+`rows >= m`, including row order: exactly for integer measures, and to floating-point tolerance for
+float ones.
 
 ## How it works
 
 1. **Finest-grain pre-aggregation.** One pass over the data groups by all dimensions and keeps
    `rows`, `sum(numerator)`, `sum(denominator)`. Every cut is then rolled up from this table, not
-   from the raw rows. Sums are additive, so roll-ups are exact.
+   from the raw rows. Sums are additive, so roll-ups of integer sums are exact.
 2. **Roll-ups.** For each cut, group the finest-grain table by the cut's columns and sum the
    three measures.
 3. **Anti-monotone pruning (`min_rows > 1`).** The cuts are walked depth first through the
