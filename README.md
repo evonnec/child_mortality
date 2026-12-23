@@ -66,8 +66,10 @@ This caps cuts at two dimensions over all nine survey dimensions; it is not prob
 problem 1 (every cut of the first k dimensions), pass those k dimensions with `-d` (see above).
 
 Any CSV works with `ratio-cube`. `-d` is repeatable; `--numerator` and `--denominator` name the
-measure columns; every other column is read as a string, and `NA` or empty values are null. For
-example, the share of household members who are children under 5, cut by residence, electricity
+measure columns; every other column is read as a string, and `NA` or empty values are null. A row
+with more fields than the header (often an unquoted comma in a value) is an error. A file name is
+taken as it is written: `*`, `?` and `[...]` in it are not patterns, and a directory is an error.
+For example, the share of household members who are children under 5, cut by residence, electricity
 and radio, keeping only cells with at least 50 households:
 
 ```sh
@@ -117,6 +119,11 @@ df = pl.DataFrame(
 )
 cube = ratio_cube(df, ["region", "channel"], numerator="refunds", denominator="orders")
 ```
+
+`cd_ceb_cube`, `load_women` and `load_households` parse the whole file when called. They read the
+named file (no glob patterns) and raise `ValueError` if a row has more fields than the header. A
+`pl.scan_csv` frame of your own is not checked for that: polars skips the check when it reads only
+some of the columns, so call `.collect()` on it before passing it to `ratio_cube`.
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
 null_measures="error")` raises
@@ -235,19 +242,19 @@ These are the DHS Program model dataset (a public teaching dataset with a synthe
 the household file (checked at load; duplicates raise `ValueError`), and every woman matches. The
 join is a left join, so unmatched women would be kept with null household columns.
 
-Both files have an unnamed leading pandas index column, which is dropped on load. The literal
-`NA` and empty fields are read as null. A null dimension value is its own cell (for example,
-`Time to get to water source (minutes)` is null for 161 women: 148 empty and 13 `NA`). The three
-count columns have no nulls in the shipped files. A null count is not silently read as 0,
-because that would sum a numerator and a denominator over different women. The policy
-(`null_measures`, `--null-measures`) is applied to the three count columns of the women's file,
-before `Children died` (sons plus daughters who died) is derived. By default (`error`) a null
-count is an error naming the column as it appears in the women's file, the number of women
-affected and the first one's row in that file (1-based, header not counted). `drop` excludes a
-woman with any unknown count from `rows`, the numerator and the denominator (complete-case);
-`zero` reads each unknown count as 0, so a woman with one unknown death count still adds the
-other. For `drop` and `zero` the number of women with an unknown count is reported. 2,187 women
-have zero children ever born; they count in `rows` and add 0 to both sums.
+Both files have an unnamed leading pandas index column, which is dropped on load. The literal `NA`
+and empty fields are read as null. A row with more fields than the header stops the load. A null
+dimension value is its own cell (for example, `Time to get to water source (minutes)` is null for
+161 women: 148 empty and 13 `NA`). The three count columns have no nulls in the shipped files. A
+null count is not silently read as 0, because that would sum a numerator and a denominator over
+different women. The policy (`null_measures`, `--null-measures`) is applied to the three count
+columns of the women's file, before `Children died` (sons plus daughters who died) is derived. By
+default (`error`) a null count is an error naming the column as it appears in the women's file, the
+number of women affected and the first one's row in that file (1-based, header not counted). `drop`
+excludes a woman with any unknown count from `rows`, the numerator and the denominator
+(complete-case); `zero` reads each unknown count as 0, so a woman with one unknown death count still
+adds the other. For `drop` and `zero` the number of women with an unknown count is reported. 2,187
+women have zero children ever born; they count in `rows` and add 0 to both sums.
 
 Assumptions and caveats:
 

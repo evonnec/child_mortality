@@ -1,7 +1,11 @@
 """Under-5 mortality proxy from household surveys: CD/CEB = children died / children ever born."""
 
+import contextlib
+import csv
+import errno
 import os
 from collections.abc import Sequence
+from pathlib import Path
 
 lazy import polars as pl
 
@@ -29,20 +33,92 @@ _DEATH_COLUMNS = ("Sons who have died", "Daughters who have died")
 _WOMEN_COUNTS = (DENOMINATOR, *_DEATH_COLUMNS)
 
 
+def read_strings(path: StrPath) -> pl.LazyFrame:
+    """Read the named CSV with every column as String, NA and empty as null.
+
+    The whole file is parsed here: reading only the columns a query needs would skip polars'
+    check for surplus fields, and the shifted values would be summed.
+
+    Raises:
+        ValueError: if a row has more fields than the header.
+        IsADirectoryError: if ``path`` is a directory.
+    """
+    # Expand "~" exactly as polars does, so that the checks here look at the file polars reads.
+    name = os.path.expanduser(path)  # noqa: PTH111 (the Path method raises for "~name.csv")
+    if Path(name).is_dir():  # polars would read and concatenate every file in it
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), name)
+    try:
+        frame = _parse(name)
+        _check_last_field(name)
+    except pl.exceptions.ComputeError as exc:
+        if "found more fields than defined" not in str(exc):
+            raise
+        row = _first_long_row(name)
+        subject = "a row" if row is None else f"row {row}"
+        raise ValueError(
+            f"{name}: {subject} has more fields than the header (perhaps an unquoted comma)"
+        ) from exc
+    return frame.lazy()
+
+
+def _parse(source: str | bytes) -> pl.DataFrame:
+    return pl.scan_csv(
+        source,
+        infer_schema=False,
+        null_values=list(NA_VALUES),
+        glob=False,  # "data[1].csv" is a file name, not a pattern matching "data1.csv"
+    ).collect()
+
+
+def _check_last_field(name: str) -> None:
+    """Raise polars' own error if the file ends in a surplus empty field and no newline.
+
+    polars misses that one field, and so accepts the shifted values before it. It is found by
+    parsing the file again with the newline added, which only a file ending in a comma needs.
+    """
+    # OSError: a URL, or compressed data whose last byte happens to be a comma
+    with contextlib.suppress(OSError), Path(name).open("rb") as file:
+        file.seek(-1, os.SEEK_END)
+        if file.read() == b",":
+            file.seek(0)
+            _parse(file.read() + b"\n")
+
+
+def _first_long_row(name: str) -> int | None:
+    """The 1-based data row of the first row longer than the header, or None if unsure.
+
+    Only used to word an error. The csv module and polars can split a file differently at a quote
+    inside a value or a bare carriage return, so give up on either rather than name the wrong row.
+    """
+    try:
+        # newline="\n" keeps a bare carriage return inside its line, where csv rejects it
+        with Path(name).open(encoding="utf-8-sig", newline="\n") as file:
+            file.seek(0)  # /dev/stdin can be a partly read file; polars reads it from the start
+            records = csv.reader(file, strict=True)
+            header = next(records, [])
+            for row, record in enumerate(records, start=1):
+                if not header or '"' in "".join(header + record):
+                    return None
+                if len(record) > len(header):
+                    return row
+    except csv.Error, OSError, UnicodeError:
+        return None
+    return None
+
+
 def _scan(path: StrPath, counts: Sequence[str]) -> pl.LazyFrame:
-    """Read a survey CSV: String columns, ``counts`` as Int64, NA as null, index column dropped."""
-    frame = pl.scan_csv(os.fspath(path), infer_schema=False, null_values=list(NA_VALUES))
-    frame = frame.select(pl.exclude(""))  # unnamed leading pandas index
+    """Read a survey CSV: String columns, ``counts`` as Int64, index column dropped."""
+    frame = read_strings(path).select(pl.exclude(""))  # unnamed leading pandas index
     return frame.with_columns(pl.col(counts).cast(pl.Int64))
 
 
 def load_women(path: StrPath) -> pl.LazyFrame:
-    """Lazily read the women's file; the three count columns are Int64, the rest String."""
+    """Read the women's file; the three count columns are Int64, the rest String."""
     return _scan(path, _WOMEN_COUNTS)
 
 
 def load_households(path: StrPath) -> pl.LazyFrame:
-    """Lazily read the household file; every column is String."""
+    """Read the household file; every column is String."""
     return _scan(path, ())
 
 
