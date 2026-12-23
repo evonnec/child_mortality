@@ -23,8 +23,8 @@ from child_mortality.cube import (
     OnInvalid,
     check_limits,
     column,
-    empty_cube,
     iter_ratio_cube,
+    or_empty,
 )
 from child_mortality.survey import DIMENSIONS, iter_cd_ceb_cube, read_strings
 
@@ -143,10 +143,38 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
 
 
 def read_generic(path: Path, numerator: str, denominator: str) -> pl.LazyFrame:
-    """Read a CSV as String columns, except the two measures (Float64); NA and empty are null."""
+    """Read a CSV as String columns, except the two measures; NA and empty are null.
+
+    A measure is Int64 if every value in the column is written as a whole number (digits, with an
+    optional sign), otherwise Float64.
+
+    Raises:
+        ValueError: if such a whole number does not fit in an Int64.
+    """
     frame = read_strings(path)
+    names = frame.collect_schema().names()
     measures = dict.fromkeys((numerator, denominator))  # the same column may be named twice
-    return frame.with_columns(column(m).cast(pl.Float64) for m in measures)
+    return frame.with_columns(
+        column(m).cast(_measure_type(frame, m) if m in names else pl.Float64) for m in measures
+    )
+
+
+def _measure_type(frame: pl.LazyFrame, name: str) -> type[pl.DataType]:
+    """Int64 or Float64, decided from every value of the String column ``name``."""
+    text = column(name)
+    whole = text.str.contains(r"^[+-]?[0-9]+$")
+    # a column with no value at all has nothing to say it holds integers
+    if not frame.select(whole.all() & text.is_not_null().any()).collect().item():
+        return pl.Float64
+    # Float64 would round such a number without a word
+    too_large = text.is_not_null() & text.cast(pl.Int64, strict=False).is_null()
+    first = frame.select(too_large.arg_true().min() + 1).collect().item()
+    if first is not None:
+        raise ValueError(
+            f"column {name!r} has a whole number outside the Int64 range (first at row {first});"
+            " rescale, or write the values with a decimal point to sum approximately"
+        )
+    return pl.Int64
 
 
 def write_cube(cube: pl.DataFrame | Iterable[pl.DataFrame], output: Path | None) -> None:
@@ -332,12 +360,11 @@ def _library_log(report: bool, verbose: bool) -> Iterator[None]:
 
 def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
     """The blocks of the cube asked for, or one empty block if it has none."""
-    dimensions = args.dimensions or DIMENSIONS
     if args.command == "cd-ceb":
         blocks = iter_cd_ceb_cube(
             args.women,
             args.households,
-            dimensions=dimensions,
+            dimensions=args.dimensions or DIMENSIONS,
             max_dims=args.max_dims,
             min_rows=args.min_rows,
             null_measures=args.null_measures,
@@ -361,14 +388,7 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
             max_cuts=args.max_cuts,
             max_cells=args.max_cells,
         )
-    return _at_least_one(blocks, tuple(dimensions))
-
-
-def _at_least_one(blocks: Iterator[pl.DataFrame], dims: tuple[str, ...]) -> Iterator[pl.DataFrame]:
-    """``blocks``, or the empty cube if there are none, so that a header is still written."""
-    first = next(blocks, None)
-    yield empty_cube(dims) if first is None else first
-    yield from blocks
+    return or_empty(blocks)  # with no cell, a header is still written
 
 
 def main(argv: Sequence[str] | None = None) -> int:

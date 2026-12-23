@@ -3,7 +3,7 @@
 import logging
 import math
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from itertools import combinations
 from time import monotonic
 from typing import Literal, NamedTuple, get_args
@@ -32,6 +32,8 @@ _MEASURES = ("rows", "numerator", "denominator")
 # Rows of the source in a rolled-up cell; the separator keeps it apart from every dimension name.
 _GROUPS = f"{CUT_SEPARATOR}groups"
 _NOT_FINITE = "is NaN or infinite"
+# Integer measures are summed as Int64, and polars wraps a sum that passes it without a word.
+_INT64_MAX = 2**63 - 1
 # Seconds between the running lines of a long walk.
 _PROGRESS_SECONDS = 5.0
 # Marks the log records of progress, so that the CLI can tell them from the report's.
@@ -170,7 +172,13 @@ def ratio_cube(
     The result has columns ``cut_size``, ``cut`` (names joined with ``"|"``), one String column
     per dimension (null when the dimension is not in the cut; a null inside the cut means a
     missing value), ``rows``, ``numerator``, ``denominator`` and ``ratio`` (null when the
-    denominator is 0). Rows are ordered by cut size, then cut, then cell values (nulls last).
+    denominator is exactly 0). Rows are ordered by cut size, then cut, then cell values (nulls
+    last).
+
+    An integer measure (signed or unsigned, any width) is summed exactly, as Int64; any other
+    numeric measure (Float, Decimal) as Float64, so its sums can differ in the last digits between
+    runs. ``ratio`` is Float64. The absolute values of an integer measure must add up to less than
+    2**63, so that no sum can pass Int64.
 
     ``null_measures`` says what a null numerator or denominator means. ``"error"`` (default)
     raises. ``"drop"`` leaves the whole row out of ``rows``, ``numerator`` and ``denominator``
@@ -208,7 +216,7 @@ def ratio_cube(
         max_cuts=max_cuts,
         max_cells=max_cells,
     )
-    return collect_cube(blocks, tuple(dimensions))
+    return collect_cube(blocks)
 
 
 def iter_ratio_cube(
@@ -250,6 +258,7 @@ def iter_ratio_cube(
         null_measures,
         on_invalid,
         [finite_check(numerator), finite_check(denominator)],
+        [(numerator,), (denominator,)],
     )
     finest = finest_grain(rows, dims, numerator, denominator)
     if logger.isEnabledFor(logging.INFO):
@@ -260,10 +269,11 @@ def iter_ratio_cube(
 
 def cube_blocks(
     finest: pl.DataFrame, dims: Cut, depth: int, min_rows: int, tally: Tally
-) -> Iterator[pl.DataFrame]:
+) -> Generator[pl.DataFrame, None, pl.DataFrame]:
     """Roll the finest grain up into every cut's frequent cells, a block per cut in output order.
 
-    That order is by cut size, then ``itertools.combinations(dims, k)`` order.
+    That order is by cut size, then ``itertools.combinations(dims, k)`` order. The generator
+    returns the empty cube, with the measure types of ``finest``, for when it yields no block.
     """
     # min_rows above the table size can never be met: skip every cut.
     if not finest.is_empty() and min_rows <= finest["rows"].sum():
@@ -282,12 +292,23 @@ def cube_blocks(
             for node in sorted(parts, key=lambda n: (len(n), n)):
                 yield parts.pop(node)
     tally.summary()
+    return empty_cube(dims, finest.schema["numerator"], finest.schema["denominator"])
 
 
-def collect_cube(blocks: Iterable[pl.DataFrame], dims: Cut) -> pl.DataFrame:
+def or_empty(blocks: Iterator[pl.DataFrame]) -> Iterator[pl.DataFrame]:
+    """``blocks``, or if there are none the one empty frame their generator returns."""
+    try:
+        first = next(blocks)
+    except StopIteration as end:
+        yield end.value
+    else:
+        yield first
+        yield from blocks
+
+
+def collect_cube(blocks: Iterator[pl.DataFrame]) -> pl.DataFrame:
     """Concatenate the blocks of a cube; an empty frame with the schema if there are none."""
-    parts = list(blocks)
-    return pl.concat(parts) if parts else empty_cube(dims)
+    return pl.concat(list(or_empty(blocks)))
 
 
 def validate_inputs(
@@ -382,6 +403,7 @@ def apply_policies(
     null_measures: NullMeasures,
     on_invalid: OnInvalid,
     checks: Sequence[Check],
+    summed: Sequence[Cut],
 ) -> tuple[pl.LazyFrame, Counts]:
     """Apply ``null_measures`` to null measures and ``on_invalid`` to rows that fail a check.
 
@@ -390,8 +412,12 @@ def apply_policies(
     An error names each column, its number of rows and the first one, a 1-based position in
     ``data`` (for a CSV, the data row, not counting the header).
 
+    Each group in ``summed`` names the measures that are added up into one output column. The
+    integer ones are checked, in the rows left, to be small enough to sum as Int64.
+
     Raises:
-        ValueError: if a policy is unknown, or it is ``"error"`` and a row needs it.
+        ValueError: if a policy is unknown, or it is ``"error"`` and a row needs it, or integer
+            measures are too large to sum.
     """
     if null_measures not in _NULL_POLICIES:
         raise ValueError(f"null_measures must be one of {_NULL_POLICIES}, got {null_measures!r}")
@@ -406,6 +432,8 @@ def apply_policies(
     # No row-index column, so no clash with a measure of that name; arg_true is 0-based.
     flags = {f"null{i}": flag for i, flag in enumerate(missing)}
     flags |= {f"invalid{i}": flag for i, flag in enumerate(failing)}
+    schema = data.collect_schema()
+    integers = [m for m in measures if schema[m].is_integer()]
     stats = (
         data.select(
             pl.len().alias("rows"),
@@ -414,6 +442,8 @@ def apply_policies(
             is_null.sum().alias("null"),
             is_invalid.sum().alias("invalid"),
             (is_null & is_invalid).sum().alias("both"),
+            *[column(m).min().alias(f"min{i}") for i, m in enumerate(integers)],
+            *[column(m).max().alias(f"max{i}") for i, m in enumerate(integers)],
         )
         .collect()
         .row(0, named=True)
@@ -457,6 +487,12 @@ def apply_policies(
         data = data.filter(~is_null)
     elif stats["null"]:
         data = data.with_columns(column(m).fill_null(0) for m in measures)
+    largest = {m: _magnitude(stats[f"min{i}"], stats[f"max{i}"]) for i, m in enumerate(integers)}
+    for group in summed:
+        names = [m for m in group if m in largest]
+        # No sum can pass rows * the largest value, so the data is read again only if that does.
+        if stats["rows"] * sum(largest[m] for m in names) > _INT64_MAX:
+            _check_sum_range(data, names)
     return data, Counts(
         rows=stats["rows"],
         invalid=stats["invalid"],
@@ -464,6 +500,40 @@ def apply_policies(
         dropped_invalid=dropped_invalid,
         dropped=dropped_null + (left if dropped_invalid else 0),
     )
+
+
+def _magnitude(low: int | None, high: int | None) -> int:
+    """The largest absolute value between ``low`` and ``high``; 0 if there is none (all null)."""
+    return 0 if low is None or high is None else max(-low, high)
+
+
+def _check_sum_range(data: pl.LazyFrame, names: Sequence[str]) -> None:
+    """Raise unless the absolute values of the integer columns ``names`` add up to an Int64.
+
+    Absolute values, so that no cell can pass the limit, in whatever order it is summed.
+
+    Raises:
+        ValueError: if they do not.
+    """
+    ends = data.select(
+        *[column(m).min().alias(f"min{i}") for i, m in enumerate(names)],
+        *[column(m).max().alias(f"max{i}") for i, m in enumerate(names)],
+    )
+    row = ends.collect().row(0, named=True)
+    fits = all(_magnitude(row[f"min{i}"], row[f"max{i}"]) <= _INT64_MAX for i in range(len(names)))
+    if fits:  # each value is an Int64, so their Int128 sum is exact
+        totals = [
+            column(m).cast(pl.Int128).abs().sum().alias(f"sum{i}") for i, m in enumerate(names)
+        ]
+        fits = sum(data.select(totals).collect().row(0)) <= _INT64_MAX
+    if not fits:
+        subject = "column " if len(names) == 1 else "columns "
+        verb = "is" if len(names) == 1 else "are"
+        raise ValueError(
+            f"{subject}{' and '.join(map(repr, names))} {verb} too large to sum exactly: the"
+            f" absolute values add up to more than {_INT64_MAX:,} (the Int64 limit); rescale, or"
+            " use Float64 to sum approximately"
+        )
 
 
 def log_row_report(log: logging.Logger, counts: Counts, finest: pl.DataFrame, dims: Cut) -> None:
@@ -485,13 +555,18 @@ def _rows(count: int) -> str:
 def finest_grain(data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str) -> pl.DataFrame:
     """Aggregate once to every distinct dimension combination: rows, numerator, denominator.
 
-    The policies for nulls and invalid values have been applied to ``data`` already.
+    The policies for nulls and invalid values have been applied to ``data`` already. An integer
+    measure becomes Int64, any other Float64.
     """
+    schema = data.collect_schema()
+    measures = [
+        column(name).cast(pl.Int64 if schema[name].is_integer() else pl.Float64).alias(alias)
+        for name, alias in ((numerator, "numerator"), (denominator, "denominator"))
+    ]
     return (
         data.select(
             *[column(d).cast(pl.String) for d in dims],
-            column(numerator).cast(pl.Float64).alias("numerator"),
-            column(denominator).cast(pl.Float64).alias("denominator"),
+            *measures,
         )
         .group_by(_keys(dims))
         .agg(
@@ -599,7 +674,11 @@ def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
     )
 
 
-def empty_cube(dims: Cut) -> pl.DataFrame:
+def empty_cube(
+    dims: Cut,
+    numerator: pl.DataType | type[pl.DataType],
+    denominator: pl.DataType | type[pl.DataType],
+) -> pl.DataFrame:
     """An empty frame with the output schema."""
     return pl.DataFrame(
         schema={
@@ -607,8 +686,8 @@ def empty_cube(dims: Cut) -> pl.DataFrame:
             "cut": pl.String,
             **dict.fromkeys(dims, pl.String),
             "rows": pl.Int64,
-            "numerator": pl.Float64,
-            "denominator": pl.Float64,
+            "numerator": numerator,
+            "denominator": denominator,
             "ratio": pl.Float64,
         }
     )

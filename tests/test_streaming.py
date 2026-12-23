@@ -242,7 +242,7 @@ def test_a_file_holds_the_whole_cube(
     monkeypatch.setattr("child_mortality.cli._WRITE_ROWS", 3)
     out = tmp_path / name
     assert main([*small_argv(tmp_path), "--min-rows", str(min_rows), "-o", str(out)]) == 0
-    frame = table().with_columns(pl.col("num", "den").cast(pl.Float64))
+    frame = table().with_columns(pl.col("num", "den").cast(pl.Int64))
     expected = ratio_cube(frame, DIMS, "num", "den", min_rows=min_rows)
     if name.endswith(".csv"):
         assert out.read_bytes() == expected.write_csv().encode()

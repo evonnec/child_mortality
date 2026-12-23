@@ -206,7 +206,10 @@ def test_a_non_finite_count_follows_on_invalid(
     assert line.endswith(f"{TAIL} (a NaN makes the ratio of its cells NaN)")
     assert main([*argv, "--on-invalid", "drop"]) == 0
     out, err = capsys.readouterr()
-    assert out.splitlines()[1:] == ["1,Age in 5-year groups,30-34,1,2.0,3.0,0.6666666666666666"]
+    # only the column that held the value is read as Float64, so only its sum prints with ".0"
+    died, born = ("2", "3.0") if name == BORN else ("2.0", "3")
+    row = f"1,Age in 5-year groups,30-34,1,{died},{born},0.6666666666666666"
+    assert out.splitlines()[1:] == [row]
     assert err.endswith("leaving out 1 row\n")
     assert main([*argv, "--on-invalid", "warn"]) == 0
     out, err = capsys.readouterr()

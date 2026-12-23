@@ -305,7 +305,6 @@ def test_cli_summary_on_the_shipped_data(
 BIG = 2**53 + 1
 
 
-@pytest.mark.xfail(strict=True, reason="#14: integer measures must sum to Int64")
 def test_integer_measures_give_int64_sums() -> None:
     frame = pl.DataFrame({"g": ["x", "x"], "num": [1, 2], "den": [3, 4]})
     out = ratio_cube(frame, ["g"], "num", "den")
@@ -313,7 +312,6 @@ def test_integer_measures_give_int64_sums() -> None:
     assert out.schema["denominator"] == pl.Int64
 
 
-@pytest.mark.xfail(strict=True, reason="#14: Int64 sums beyond 2**53 must be exact")
 def test_int64_sums_beyond_2_pow_53_are_exact() -> None:
     frame = pl.DataFrame({"g": ["x", "x"], "num": [BIG, 1], "den": [BIG, 1]})
     row = ratio_cube(frame, ["g"], "num", "den").row(0, named=True)

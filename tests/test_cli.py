@@ -60,7 +60,7 @@ def assert_one_line_error(capsys: pytest.CaptureFixture[str]) -> str:
 
 def expected_generic(generic_csv: Path) -> pl.DataFrame:
     frame = pl.read_csv(generic_csv, infer_schema=False, null_values=["NA", ""])
-    frame = frame.with_columns(pl.col("num", "den").cast(pl.Float64))
+    frame = frame.with_columns(pl.col("num", "den").cast(pl.Int64))
     return ratio_cube(frame, ["a", "b"], "num", "den")
 
 
@@ -123,7 +123,7 @@ def test_dimension_names_may_contain_commas(
     out = run_ok(
         capsys, "ratio-cube", str(path), "-d", "a, b", "--numerator", "n", "--denominator", "d"
     )
-    assert out.splitlines()[1] == '1,"a, b",x,1,1.0,2.0,0.5'
+    assert out.splitlines()[1] == '1,"a, b",x,1,1,2,0.5'
 
 
 def test_cd_ceb_defaults_to_survey_dimensions(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -158,7 +158,7 @@ def test_min_rows_and_max_dims_options(
     )  # fmt: skip
     expected = ratio_cube(
         pl.read_csv(generic_csv, infer_schema=False, null_values=["NA", ""]).with_columns(
-            pl.col("num", "den").cast(pl.Float64)
+            pl.col("num", "den").cast(pl.Int64)
         ),
         ["a", "b"],
         "num",
@@ -227,7 +227,7 @@ def test_null_measures_count_is_reported_on_stderr(
         captured.err
         == "child-mortality: warning: null_measures='drop': 2 rows have a null measure\n"
     )
-    assert captured.out.splitlines()[1:] == ["1,a,x,1,1.0,2.0,0.5"]
+    assert captured.out.splitlines()[1:] == ["1,a,x,1,1,2,0.5"]
     assert main(argv) == 2
     assert capsys.readouterr().err.count("\n") == 1
 
@@ -237,11 +237,11 @@ def test_read_generic_types(tmp_path: Path) -> None:
     path = write_csv(tmp_path / "in.csv", ("a", "b", "num", "den"), rows)
     frame = read_generic(path, "num", "den").collect()
     assert frame.schema == pl.Schema(
-        {"a": pl.String, "b": pl.String, "num": pl.Float64, "den": pl.Float64}
+        {"a": pl.String, "b": pl.String, "num": pl.Int64, "den": pl.Int64}
     )
     assert frame["a"].null_count() == 1
-    assert frame["num"].to_list() == [1.0, 4.0, None]
-    assert frame["den"].to_list() == [2.0, 8.0, None]
+    assert frame["num"].to_list() == [1, 4, None]
+    assert frame["den"].to_list() == [2, 8, None]
 
 
 def test_write_cube_stdout_and_files(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -711,4 +711,4 @@ def test_column_names_shaped_like_patterns_are_literal(
     as_measure = ["ratio-cube", str(path), "-d", "ab", "--numerator", name, "--denominator", name]
     path.write_text(f"{name},ab\n1,u\n3,u\n", encoding="utf-8")
     assert main(as_measure) == 0
-    assert capsys.readouterr().out.splitlines()[1] == "1,ab,u,2,4.0,4.0,1.0"
+    assert capsys.readouterr().out.splitlines()[1] == "1,ab,u,2,4,4,1.0"

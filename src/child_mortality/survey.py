@@ -295,6 +295,9 @@ def cd_ceb_cube(
     means; it is applied with ``null_measures``, to the same file. ``"error"`` (default) raises,
     ``"drop"`` leaves the woman out, ``"warn"`` keeps her values as they are.
 
+    ``numerator`` and ``denominator`` are Int64. A count column holding NaN or infinity is Float64
+    (see ``load_women``), and so is the sum that reads it.
+
     Women without a matching household keep missing household values and are logged at WARNING;
     with ``require_match`` they are an error. A data-quality summary is logged at INFO.
 
@@ -318,7 +321,7 @@ def cd_ceb_cube(
         max_cuts=max_cuts,
         max_cells=max_cells,
     )
-    return collect_cube(blocks, tuple(dimensions))
+    return collect_cube(blocks)
 
 
 def iter_cd_ceb_cube(
@@ -346,7 +349,12 @@ def iter_cd_ceb_cube(
     everyone = load_women(women_path)
     households = load_households(households_path)
     women, counts = apply_policies(
-        everyone, _WOMEN_COUNTS, null_measures, on_invalid, _count_checks()
+        everyone,
+        _WOMEN_COUNTS,
+        null_measures,
+        on_invalid,
+        _count_checks(),
+        [(DENOMINATOR,), _DEATH_COLUMNS],
     )
     joined = join_women_households(women, households)
     depth = validate_inputs(
