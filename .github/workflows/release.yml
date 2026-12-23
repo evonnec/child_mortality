@@ -12,6 +12,10 @@ name: Release
 #   release   downloads that artifact and creates the GitHub Release  (the only contents: write)
 #   publish-pypi  opt-in; needs reviewer approval on the "pypi" environment
 # Nothing is rebuilt after CI: the files released and published are the files CI smoke-tested.
+#
+# A manual run is a dry run unless dry_run is turned off: verify and ci run, and release and
+# publish-pypi are skipped. A dry run also accepts a tag that does not exist yet, and checks main
+# as if it were tagged. A tag push is always a real release.
 
 on:
   push:
@@ -19,12 +23,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to release (e.g. v1.2.3)"
+        description: "Tag to release (e.g. v1.2.3). A dry run also takes one not yet pushed."
         required: true
         type: string
+      dry_run:
+        description: "Run the checks and CI only; publish nothing"
+        type: boolean
+        default: true
 
+# Dry runs get their own group: GitHub keeps one pending run per group, so a dry run queued in
+# the real group could cancel a waiting release.
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}${{ inputs.dry_run && '-dry-run' || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -42,36 +52,57 @@ jobs:
     timeout-minutes: 10
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
+      # The inverse of the condition on release and publish-pypi.
+      DRY_RUN: ${{ !(github.event_name == 'push' || inputs.dry_run == false) }}
     outputs:
       sha: ${{ steps.version.outputs.sha }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
-      - name: Check out tag with full history
+      # main, not the tag: in a dry run the tag may not exist yet.
+      - name: Check out main with full history and tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
-          # The ancestry check needs origin/main. The token is not kept after checkout.
+          ref: main
+          # The next steps need every tag and origin/main. The token is not kept after checkout.
           fetch-depth: 0
           persist-credentials: false
+      # TAG may be anything a manual run was given, so it is checked before it is used.
+      - name: Check out the tagged commit
+        run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((a|b|rc)(0|[1-9][0-9]*))?$'
+          if [[ ! "$TAG" =~ $re ]]; then
+            # %q keeps a newline in the input from starting a second workflow command.
+            printf '::error::Tag %q is not vMAJOR.MINOR.PATCH[aN|bN|rcN]\n' "$TAG"
+            exit 1
+          fi
+          if sha=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+            checked="Checking tag $TAG ($sha)."
+          elif [[ "$DRY_RUN" == true ]]; then
+            sha=$(git rev-parse --verify "origin/main^{commit}")
+            checked="Tag $TAG does not exist yet. Checking main ($sha) as if it were tagged $TAG."
+          else
+            echo "::error::Tag $TAG does not exist. Push it first; only a dry run works without it."
+            exit 1
+          fi
+          echo "$checked"
+          if [[ "$DRY_RUN" == true ]]; then
+            echo "Dry run, nothing will be published. $checked" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          git checkout --quiet --detach "$sha"
       - name: Install uv
         uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
-      - name: Check tag is semver and matches project version
+      - name: Check tag matches project version
         id: version
         run: |
           version=$(uv version --short)
-          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((a|b|rc)(0|[1-9][0-9]*))?$'
-          if [[ ! "$TAG" =~ $re ]]; then
-            echo "::error::Tag $TAG is not vMAJOR.MINOR.PATCH[aN|bN|rcN]"
-            exit 1
-          fi
           if [[ "$TAG" != "v$version" ]]; then
             echo "::error::Tag $TAG does not match version $version in pyproject.toml (expected v$version)"
             exit 1
           fi
-          if [[ -n "${BASH_REMATCH[4]}" ]]; then
+          if [[ "$TAG" =~ (a|b|rc)[0-9]+$ ]]; then
             echo "prerelease=--prerelease" >> "$GITHUB_OUTPUT"
           fi
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -93,6 +124,8 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [verify, ci]
+    # Only a tag push, or a manual run with dry_run turned off.
+    if: github.event_name == 'push' || inputs.dry_run == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -120,7 +153,7 @@ jobs:
   # Opt-in. One-time setup is in docs/RELEASING.md. Publishes the exact files CI built.
   publish-pypi:
     name: Publish to PyPI
-    if: vars.PUBLISH_TO_PYPI == 'true'
+    if: vars.PUBLISH_TO_PYPI == 'true' && (github.event_name == 'push' || inputs.dry_run == false)
     needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
