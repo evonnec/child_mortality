@@ -554,8 +554,8 @@ and the lowest supported polars) and a package build with a wheel smoke test on 
 requests. Releases are cut from semver tags (`vX.Y.Z`): `release.yml` verifies the tag matches
 the project version and is on `main`, runs the whole CI workflow on that commit, and creates a
 GitHub Release from the wheel CI tested. Publishing to PyPI is opt-in (repository variable
-`PUBLISH_TO_PYPI`) and needs reviewer approval. See [docs/RELEASING.md](docs/RELEASING.md).
+`PUBLISH_TO_PYPI`) and needs reviewer approval. See [docs/RELEASING.md](https://github.com/evonnec/child_mortality/blob/main/docs/RELEASING.md).
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](https://github.com/evonnec/child_mortality/blob/main/LICENSE).

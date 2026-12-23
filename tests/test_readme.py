@@ -60,3 +60,39 @@ def test_readme_python_snippet_runs(source: str, monkeypatch: pytest.MonkeyPatch
     exec(compile(source, "README.md", "exec"), namespace)
     assert isinstance(namespace["cube"], pl.DataFrame)
     assert namespace["cube"].height > 0
+
+
+# PyPI shows the README as the long description, where a relative link leads nowhere.
+REPOSITORY = "https://github.com/evonnec/child_mortality/blob/main/"
+
+
+def prose() -> str:
+    """The README without its fenced blocks, where "#" starts a comment and not a heading."""
+    return re.sub(r"^( *)```.*?^\1```", "", README, flags=re.MULTILINE | re.DOTALL)
+
+
+def links() -> list[str]:
+    inline = re.findall(r"\]\(([^)\s]+)", prose())
+    return inline + re.findall(r"^ *\[[^\]]+\]: *(\S+)", prose(), flags=re.MULTILINE)
+
+
+def anchors() -> set[str]:
+    """GitHub's anchor for each heading: lower case, no punctuation, spaces as hyphens."""
+    headings = re.findall(r"^#+ +(.+?) *$", prose(), flags=re.MULTILINE)
+    return {re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-") for heading in headings}
+
+
+def test_readme_has_no_relative_file_link() -> None:
+    assert [link for link in links() if not link.startswith(("https://", "#"))] == []
+
+
+def test_readme_links_into_the_repository_name_existing_files() -> None:
+    files = [link.removeprefix(REPOSITORY) for link in links() if link.startswith(REPOSITORY)]
+    assert files
+    assert [name for name in files if not (ROOT / name).is_file()] == []
+
+
+def test_readme_anchors_match_a_heading() -> None:
+    used = {link.removeprefix("#") for link in links() if link.startswith("#")}
+    assert used
+    assert used - anchors() == set()
