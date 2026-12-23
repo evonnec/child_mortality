@@ -21,6 +21,7 @@ from child_mortality import __version__
 from child_mortality.cube import (
     NullMeasures,
     OnInvalid,
+    check_bins,
     check_limits,
     column,
     iter_ratio_cube,
@@ -397,6 +398,7 @@ def _library_log(report: bool, verbose: bool) -> Iterator[None]:
 
 def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
     """The blocks of the cube asked for, or one empty block if it has none."""
+    bins = _bins(args.bins)
     if args.command == "cd-ceb":
         blocks = iter_cd_ceb_cube(
             args.women,
@@ -409,11 +411,13 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
             require_match=args.require_match,
             max_cuts=args.max_cuts,
             max_cells=args.max_cells,
-            bins=_bins(args.bins),
+            bins=bins,
         )
     else:
-        # Too many cuts can be told from the arguments, so say so before reading the file.
+        # Too many cuts and bad bins can be told from the arguments, so say so before reading the
+        # file.
         check_limits(args.dimensions, args.max_dims, args.min_rows, args.max_cuts, args.max_cells)
+        check_bins(args.dimensions, bins)
         frame = read_generic(args.input, args.numerator, args.denominator)
         blocks = iter_ratio_cube(
             order_number_text(frame, args.dimensions),
@@ -426,7 +430,7 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
             on_invalid=args.on_invalid,
             max_cuts=args.max_cuts,
             max_cells=args.max_cells,
-            bins=_bins(args.bins),
+            bins=bins,
         )
     return or_empty(blocks)  # with no cell, a header is still written
 

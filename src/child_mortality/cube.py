@@ -415,7 +415,10 @@ def check_bins(dimensions: Sequence[str], bins: Bins | None) -> None:
         if not edges:
             raise ValueError(f"no bin edges for {name!r}")
         if not all(_is_edge(edge) for edge in edges):
-            raise ValueError(f"bin edges for {name!r} must be finite numbers, got {list(edges)}")
+            raise ValueError(
+                f"bin edges for {name!r} must be finite numbers (an integer must fit in an Int64),"
+                f" got {list(edges)}"
+            )
         if any(low >= high for low, high in pairwise(edges)):
             raise ValueError(
                 f"bin edges for {name!r} must be strictly ascending, got {list(edges)}"
@@ -683,7 +686,7 @@ def _bin(name: str, dtype: pl.DataType, edges: Sequence[float]) -> pl.Expr:
     if _is_text(dtype):
         number = value.cast(pl.String).cast(pl.Float64, strict=False)
     elif dtype in (pl.Float16, pl.Float32):
-        # as written: the Float32 nearest 0.7 is below the edge 0.7
+        # as written: polars would round the edge to the column's type, and 16777217 to 16777216
         number = value.cast(pl.String).cast(pl.Float64)
     ends = [_edge_text(edge) for edge in edges]
     inner = [f"[{low}, {high})" for low, high in pairwise(ends)]

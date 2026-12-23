@@ -45,6 +45,29 @@ def test_a_float32_value_on_an_edge_is_in_the_interval_it_starts() -> None:
     assert out["g"].to_list() == ["[0.7, 1e+20)"]
 
 
+def test_a_float32_value_is_compared_with_the_edge_as_given() -> None:
+    values = pl.Series([16777216.0], dtype=pl.Float32)
+    assert cube(values, [16777217])["g"].to_list() == ["< 16777217"]
+
+
+def test_labels_write_a_whole_edge_as_an_integer() -> None:
+    values = pl.Series([1, 2, 3])
+    assert cube(values, [2.0, 2.5])["g"].to_list() == ["< 2", "[2, 2.5)", ">= 2.5"]
+
+
+def test_a_text_nan_has_its_own_cell() -> None:
+    values = pl.Series(["nan", "NaN", "1", None])
+    assert cube(values, [1])["g"].to_list() == [">= 1", "NaN", None]
+
+
+@pytest.mark.parametrize("dtype", [pl.String, pl.Int64])
+def test_a_dimension_named_like_a_pattern_can_be_binned(dtype: pl.DataType) -> None:
+    name = "^a.*$"
+    frame = pl.DataFrame({name: pl.Series([1, 20]).cast(dtype), "ab": ["x", "y"], "n": 1, "d": 2})
+    out = ratio_cube(frame, [name, "ab"], "n", "d", max_dims=1, bins={name: [10]})
+    assert out.to_series(2).to_list() == ["< 10", ">= 10", None, None]
+
+
 @pytest.mark.parametrize("dtype", [pl.String, pl.Categorical, pl.Enum(["9", "10"])])
 def test_text_that_reads_as_numbers_is_binned_by_number(dtype: pl.DataType) -> None:
     assert cube(pl.Series(["10", "9"], dtype=dtype), [10])["g"].to_list() == ["< 10", ">= 10"]
@@ -117,6 +140,25 @@ def test_cli_bins_repeat_and_split_on_the_last_equals_sign(
     assert main(argv(path, "--bin", "a=b,c=0,10", "--bin", "h=6.5", "--max-dims", "1")) == 0
     cells = [row[2:4] for row in csv.reader(capsys.readouterr().out.splitlines()[1:])]
     assert cells == [["[0, 10)", ""], [">= 10", ""], ["", "< 6.5"], ["", ">= 6.5"]]
+
+
+def test_cli_writes_a_long_integer_edge_as_given(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = write_text(tmp_path / "in.csv", '"a=b,c",h,n,d\n1,5,1,2\n')
+    assert main(argv(path, "--bin", "h=9007199254740993", "--max-dims", "1")) == 0
+    assert capsys.readouterr().out.splitlines()[2].split(",")[3] == "< 9007199254740993"
+
+
+@pytest.mark.parametrize("specs", [["nope=1"], ["h=2,1"], ["h=1", "h=2"]])
+def test_cli_checks_the_bins_before_it_reads_the_file(
+    specs: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    extra = [part for spec in specs for part in ("--bin", spec)]
+    assert main(argv(Path("absent.csv"), *extra)) == 2
+    error = capsys.readouterr().err
+    assert "bin" in error
+    assert "absent.csv" not in error
 
 
 def test_cli_cd_ceb_bin(capsys: pytest.CaptureFixture[str]) -> None:
