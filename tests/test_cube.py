@@ -132,19 +132,20 @@ def test_output_schema_and_column_order() -> None:
             "b": pl.String,
             "a": pl.String,
             "rows": pl.Int64,
-            "numerator": pl.Float64,
-            "denominator": pl.Float64,
+            "numerator": pl.Int64,
+            "denominator": pl.Int64,
             "ratio": pl.Float64,
         }
     )
 
 
 @pytest.mark.parametrize("dtype", [pl.Int8, pl.UInt32, pl.Int64, pl.Float32, pl.Float64])
-def test_measure_dtypes_become_float64(dtype: pl.DataType) -> None:
+def test_measure_dtypes_become_int64_or_float64(dtype: pl.DataType) -> None:
     df = tiny().with_columns(pl.col("num", "den").cast(dtype))
     cube = ratio_cube(df, ["a"], "num", "den")
-    assert cube.schema["numerator"] == pl.Float64
-    assert cube.schema["denominator"] == pl.Float64
+    summed = pl.Int64 if dtype.is_integer() else pl.Float64
+    assert cube.schema["numerator"] == summed
+    assert cube.schema["denominator"] == summed
     assert cube.row(0) == (1, "a", "x", 2, 3.0, 2.0, 1.5)
 
 
@@ -234,7 +235,7 @@ def test_min_rows_equals_filtered_full_cube_including_order() -> None:
 def test_min_rows_above_total_rows_is_empty_with_schema() -> None:
     cube = ratio_cube(tiny(), ["a", "b"], "num", "den", min_rows=5)
     assert cube.is_empty()
-    assert cube.schema == empty_cube(("a", "b")).schema
+    assert cube.schema == empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
 
 
 def test_min_rows_equal_to_total_rows_keeps_only_full_cells() -> None:
@@ -260,7 +261,7 @@ def test_min_rows_stops_when_a_level_has_no_frequent_cell() -> None:
     df = pl.DataFrame({"a": ["1", "2", "3"], "b": ["x", "y", "z"], "n": [1, 1, 1], "d": [1] * 3})
     cube = ratio_cube(df, ["a", "b"], "n", "d", min_rows=2)
     assert cube.is_empty()
-    assert cube.schema == empty_cube(("a", "b")).schema
+    assert cube.schema == empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
 
 
 def test_min_rows_prunes_cells_whose_subcell_is_infrequent() -> None:
@@ -410,7 +411,7 @@ def test_dimensions_may_be_a_tuple() -> None:
 def test_empty_input_returns_empty_frame_with_schema() -> None:
     cube = ratio_cube(tiny().clear(), ["a", "b"], "num", "den")
     assert cube.is_empty()
-    assert cube.schema == empty_cube(("a", "b")).schema
+    assert cube.schema == empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
     assert cube.columns == [
         "cut_size",
         "cut",
@@ -426,7 +427,7 @@ def test_empty_input_returns_empty_frame_with_schema() -> None:
 def test_empty_lazy_input_with_min_rows() -> None:
     cube = ratio_cube(tiny().clear().lazy(), ["a"], "num", "den", min_rows=3)
     assert cube.is_empty()
-    assert cube.schema == empty_cube(("a",)).schema
+    assert cube.schema == empty_cube(("a",), pl.Int64, pl.Int64).schema
 
 
 # --- validation ----------------------------------------------------------------------------
@@ -508,7 +509,7 @@ def test_finest_grain_aggregates_distinct_combinations() -> None:
         (None, "p", 1, 4.0, 2.0),
     ]
     assert result.schema["rows"] == pl.Int64
-    assert result.schema["numerator"] == pl.Float64
+    assert result.schema["numerator"] == pl.Int64
 
 
 def test_roll_up_sums_measures_over_cut_cells() -> None:
@@ -603,7 +604,7 @@ def test_format_cells_shapes_output_columns() -> None:
         {"b": ["p", "q"], "rows": [2, 1], "numerator": [3.0, 1.0], "denominator": [6.0, 0.0]}
     )
     result = format_cells(cells, ("b",), ("a", "b"))
-    assert result.schema == empty_cube(("a", "b")).schema
+    assert result.schema == empty_cube(("a", "b"), pl.Float64, pl.Float64).schema
     assert result.rows() == [
         (1, "b", None, "p", 2, 3.0, 6.0, 0.5),
         (1, "b", None, "q", 1, 1.0, 0.0, None),
@@ -611,7 +612,7 @@ def test_format_cells_shapes_output_columns() -> None:
 
 
 def test_empty_cube_schema() -> None:
-    result = empty_cube(("x", "y"))
+    result = empty_cube(("x", "y"), pl.Float64, pl.Float64)
     assert result.is_empty()
     assert result.schema == pl.Schema(
         {

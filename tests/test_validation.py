@@ -206,7 +206,8 @@ def test_a_non_finite_count_follows_on_invalid(
     assert line.endswith(f"{TAIL} (a NaN makes the ratio of its cells NaN)")
     assert main([*argv, "--on-invalid", "drop"]) == 0
     out, err = capsys.readouterr()
-    assert out.splitlines()[1:] == ["1,Age in 5-year groups,30-34,1,2.0,3.0,0.6666666666666666"]
+    # without that row the counts are whole numbers again, so no sum prints with ".0"
+    assert out.splitlines()[1:] == ["1,Age in 5-year groups,30-34,1,2,3,0.6666666666666666"]
     assert err.endswith("leaving out 1 row\n")
     assert main([*argv, "--on-invalid", "warn"]) == 0
     out, err = capsys.readouterr()
@@ -238,6 +239,17 @@ def test_other_text_in_a_count_is_an_error_beside_a_nan_too(
         (line,) = capsys.readouterr().err.splitlines()
         assert BORN in line
         assert token in line
+
+
+def test_text_in_the_counts_prints_one_line_every_time(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Many casts failing at once made polars' threads panic, on stderr, in some of the runs."""
+    paths = survey_files(tmp_path, ("abc", "1", "1"), ("1", "1", "0"))
+    argv = ["cd-ceb", "--women", str(paths[0]), "--households", str(paths[1]), "-d", AGE]
+    for _ in range(40):
+        assert main(argv) == 2
+        assert len(capfd.readouterr().err.splitlines()) == 1
 
 
 @pytest.mark.parametrize(

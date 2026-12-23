@@ -308,7 +308,7 @@ def test_ratio_cube_reads_a_bracketed_file_name_literally(
         write_text(tmp_path / "data1.csv", csv_text(RC_HEADER, [("other", "p", "1", "2")]))
     argv = ["ratio-cube", str(path), "-d", "a", "--numerator", "num", "--denominator", "den"]
     assert main(argv) == 0
-    assert capsys.readouterr().out.splitlines()[1:] == ["1,a,REAL,1,7.0,7.0,1.0"]
+    assert capsys.readouterr().out.splitlines()[1:] == ["1,a,REAL,1,7,7,1.0"]
 
 
 @pytest.mark.parametrize("sibling", [False, True], ids=["alone", "with a matching sibling"])
@@ -333,7 +333,7 @@ def test_cd_ceb_reads_bracketed_file_names_literally(
     ]
     assert main(argv) == 0
     out = capsys.readouterr().out.splitlines()[1:]
-    assert out == ["1,Type of place of residence,REAL,1,1.0,4.0,0.25"]
+    assert out == ["1,Type of place of residence,REAL,1,1,4,0.25"]
 
 
 @pytest.mark.parametrize("name", ["*.csv", "data?.csv", "data[2].csv"])
