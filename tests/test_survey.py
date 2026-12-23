@@ -161,7 +161,8 @@ def test_drop_and_zero_count_every_woman_with_an_unknown_count(
     assert cube.rows() == expected
     # (NA, NA, NA) and (4, NA, 1): a null death count alone also counts
     assert [r.getMessage() for r in caplog.records] == [
-        f"null_measures={policy!r}: 2 rows have a null measure"
+        f"null_measures={policy!r}: 2 rows have a null measure",
+        "1 woman has no matching household (first at row 4); kept with missing household values",
     ]
 
 
@@ -248,7 +249,7 @@ def test_cd_ceb_cube_default_dimensions_when_all_present(tmp_path: Path) -> None
         pytest.param('\ufeff"a,b",n,"a,b"\n1,2,3\n', "'a,b'", id="bom-and-quoted"),
         pytest.param('a,"a"\n1,2\n', "'a'", id="quoted-and-bare"),
         pytest.param("\n\r\na,a\n1,2\n", "'a'", id="blank-lines-first"),
-        pytest.param(',n,\n1,2,3\n', "''", id="unnamed"),
+        pytest.param(",n,\n1,2,3\n", "''", id="unnamed"),
         pytest.param('"",n,\n1,2,3\n', "''", id="quoted-empty-and-empty"),
         pytest.param("a,a,b,b\n1,2,3,4\n", "'a', 'b'", id="two-names"),
         pytest.param("a,a_duplicated_0,a\n1,2,3\n", "'a'", id="clashes-with-the-renaming"),

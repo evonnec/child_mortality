@@ -94,6 +94,9 @@ CLI summary (`child-mortality --help` for all flags):
 | `--max-dims N` | Largest cut size, over all listed dimensions (default: all of them). Not "the first N dimensions"; to cut by the first N, list only those with `-d`. |
 | `--min-rows N` | Keep only cells with at least N rows (default 1). |
 | `--null-measures {error,drop,zero}` | What a null numerator or denominator means (default `error`): fail with a one-line message naming the column, the number of affected rows and the first one (1-based data row, header not counted); `drop` leaves such rows out entirely (complete-case); `zero` counts the null as 0 on its own side. For `drop` and `zero` the number of affected rows is printed to stderr. |
+| `--on-invalid {error,drop,warn}` | What an invalid value means (default `error`): fail with a one-line message naming the column, the number of rows and the first one; `drop` leaves such rows out; `warn` keeps the values as they are and prints how many (a NaN makes the ratio of its cells NaN). See [Checks](#checks) for what is invalid. |
+| `--require-match` | `cd-ceb` only: fail if a woman's household is not in the household file. Without it such women are kept, with missing household values, and a warning gives their number. |
+| `--report` | Print a data-quality summary to stderr: rows read, nulls per dimension, invalid and dropped rows; for `cd-ceb` also rows per file, joined rows, unmatched women and duplicate women ids. |
 | `-o/--output` | `.csv` or `.parquet` by suffix; omitted: CSV on stdout. An existing file is replaced; the new file is written under a temporary name and moved into place, so a failed write leaves the old file intact. |
 
 Errors (bad arguments, missing files, invalid data) print one line, `child-mortality: error: ...`,
@@ -129,14 +132,39 @@ skips the check when it reads only some of the columns, so call `.collect()` on 
 to `ratio_cube`.
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
-null_measures="error")` raises
+null_measures="error", on_invalid="error")` raises
 `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or equal
 to an output column name, missing columns, a non-numeric measure, a measure that is also a
-dimension, `max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`,
-or (with the default `null_measures="error"`) a null in either measure. `cd_ceb_cube` takes the
-same `null_measures`; for `drop` and `zero` the number of affected rows is logged at WARNING by
-the `child_mortality.cube` logger (with no logging configured, Python prints it to stderr), and
-the return value is unchanged.
+dimension, `max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`
+or `on_invalid`, or (with the default `"error"` for each) a null or an invalid value in either
+measure. `cd_ceb_cube` takes the same `null_measures` and `on_invalid`, and `require_match=False`.
+Warnings (rows affected by `drop`, `zero` or `warn`, and unmatched women) are logged at WARNING by
+the `child_mortality.cube` and `child_mortality.survey` loggers (with no logging configured, Python
+prints them to stderr). The counts that `--report` prints are logged at INFO by the same loggers.
+
+### Checks
+
+| Check | Applies to | On failure |
+| --- | --- | --- |
+| A row has no more fields than the header; the header repeats no name. | every file | error |
+| The numerator and denominator columns are numeric. | `ratio_cube` | error |
+| Counts are whole numbers. | the women's file | error |
+| No measure is null. | both | `null_measures` |
+| No measure is NaN or infinite (negative and fractional values are allowed). | `ratio_cube` | `on_invalid` |
+| No count is negative; no more children died than were born. | the women's file | `on_invalid` |
+| Household keys are unique. | the household file | error |
+| Every woman has a household. | `cd_ceb_cube` | warning, or error with `require_match` |
+| No `caseid` is repeated. | the women's file, if it has `caseid` | counted in the report only |
+
+Values are checked as read. A null is never invalid: `zero` does not turn a missing count into one
+that can break a rule, and the known counts are still compared (two sons died of one child born is
+invalid even if the daughters' count is missing). A row with both a null and an invalid value is
+counted as both and dropped once.
+
+The household file also has some of the women's columns (country code and phase, ultimate area
+unit, month and year of interview, and so on). A dimension with such a name, say
+`-d "Month of interview"`, is the woman's copy; the household's copy is named with the suffix
+`_household`. The two can differ.
 
 ## Output schema
 
@@ -147,7 +175,7 @@ One row per cell. Columns, in this order:
 | `cut_size` | Int64 | Number of dimensions in the cut. |
 | `cut` | String | The cut's dimension names joined with `\|`, in the order given in `dimensions`. |
 | one column per dimension | String | The cell's value (cast to String); null when the dimension is not in the cut. A null for a dimension that *is* in the cut means a missing value; `cut` disambiguates. |
-| `rows` | Int64 | Input rows in the cell (with `null_measures="drop"`, complete rows only). |
+| `rows` | Int64 | Input rows in the cell, without those left out by `null_measures` or `on_invalid`. |
 | `numerator` | Float64 | Sum of the numerator over the rows counted in `rows` (see `null_measures`). |
 | `denominator` | Float64 | Sum of the denominator over the rows counted in `rows` (see `null_measures`). |
 | `ratio` | Float64 | `numerator / denominator`; null when the denominator is 0. |
@@ -243,7 +271,7 @@ version; read the ratios (output size, memory) rather than the seconds.
 These are the DHS Program model dataset (a public teaching dataset with a synthetic country code,
 "ZZ"). Women join to households on `Cluster number` + `Household number`; the key is unique in
 the household file (checked at load; duplicates raise `ValueError`), and every woman matches. The
-join is a left join, so unmatched women would be kept with null household columns.
+join is a left join, so unmatched women are kept, with null household columns and a warning.
 
 Both files have an unnamed leading pandas index column, which is dropped on load. The literal `NA`
 and empty fields are read as null. A row with more fields than the header stops the load, as

@@ -32,8 +32,12 @@ def generic_csv(tmp_path: Path) -> Path:
     return write_csv(tmp_path / "in.csv", ("a", "b", "num", "den"), rows)
 
 
-# The women_csv fixture has two women with an unknown count.
-ZERO_WARNING = "child-mortality: warning: null_measures='zero': 2 rows have a null measure\n"
+# The women_csv fixture has two women with an unknown count and one with no household.
+ZERO_WARNING = (
+    "child-mortality: warning: null_measures='zero': 2 rows have a null measure\n"
+    "child-mortality: warning: 1 woman has no matching household (first at row 4);"
+    " kept with missing household values\n"
+)
 
 
 def run_ok(capsys: pytest.CaptureFixture[str], *argv: str, err: str = "") -> str:
@@ -136,6 +140,8 @@ def test_cd_ceb_defaults_to_survey_dimensions(monkeypatch: pytest.MonkeyPatch) -
         "max_dims": None,
         "min_rows": 1,
         "null_measures": "error",
+        "on_invalid": "error",
+        "require_match": False,
     }
 
 

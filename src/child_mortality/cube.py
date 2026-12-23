@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Sequence
-from typing import Literal, get_args
+from typing import Literal, NamedTuple, get_args
 
 lazy import polars as pl
 
@@ -11,7 +11,13 @@ type Cut = tuple[str, ...]
 # What a null numerator or denominator means; see ``ratio_cube``.
 type NullMeasures = Literal["error", "drop", "zero"]
 
+# What a row with an invalid value means; see ``ratio_cube``.
+type OnInvalid = Literal["error", "drop", "warn"]
+# A rule for a row: what to say when it fails, naming the column, and the test that is true then.
+type Check = tuple[str, pl.Expr]
+
 _NULL_POLICIES = get_args(NullMeasures.__value__)
+_INVALID_POLICIES = get_args(OnInvalid.__value__)
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +30,14 @@ _MEASURES = ("rows", "numerator", "denominator")
 _GROUPS = f"{CUT_SEPARATOR}groups"
 # Output column names a dimension may not take.
 _RESERVED = ("cut_size", "cut", *_MEASURES, "ratio")
+
+
+class Counts(NamedTuple):
+    """Rows read, rows that failed a check, and rows left out by either policy."""
+
+    rows: int
+    invalid: int
+    dropped: int
 
 
 def column(name: str) -> pl.Expr:
@@ -46,6 +60,7 @@ def ratio_cube(
     max_dims: int | None = None,
     min_rows: int = 1,
     null_measures: NullMeasures = "error",
+    on_invalid: OnInvalid = "error",
 ) -> pl.DataFrame:
     """Compute ``sum(numerator) / sum(denominator)`` for every cell of every cut.
 
@@ -62,6 +77,13 @@ def ratio_cube(
     (complete-case). ``"zero"`` counts each null as 0 on its own side. For ``"drop"`` and
     ``"zero"`` the number of affected rows is logged at WARNING.
 
+    ``on_invalid`` says what a NaN or infinite numerator or denominator means (negative and
+    fractional values are allowed). ``"error"`` (default) raises. ``"drop"`` leaves the whole row
+    out. ``"warn"`` keeps it, so a NaN makes the ratio of its cells NaN. For ``"drop"`` and
+    ``"warn"`` the number of affected rows is logged at WARNING. A null is not invalid.
+
+    Row counts and nulls per dimension are logged at INFO.
+
     Raises:
         ValueError: if the arguments or the columns of ``data`` are invalid.
     """
@@ -70,7 +92,23 @@ def ratio_cube(
         lazy.collect_schema(), dimensions, numerator, denominator, max_dims, min_rows
     )
     dims = tuple(dimensions)
-    finest = finest_grain(lazy, dims, numerator, denominator, null_measures)
+    rows, counts = apply_policies(
+        lazy,
+        (numerator, denominator),
+        null_measures,
+        on_invalid,
+        [finite_check(numerator), finite_check(denominator)],
+        warn_note=" (a NaN makes the ratio of its cells NaN)",
+    )
+    finest = finest_grain(rows, dims, numerator, denominator)
+    if logger.isEnabledFor(logging.INFO):
+        logger.info("rows read: %s", f"{counts.rows:,}")
+        log_row_report(logger, counts, finest, dims)
+    return build_cube(finest, dims, depth, min_rows)
+
+
+def build_cube(finest: pl.DataFrame, dims: Cut, depth: int, min_rows: int) -> pl.DataFrame:
+    """Roll the finest grain up into every cut's frequent cells, in the documented order."""
     # min_rows above the table size can never be met: skip every cut.
     if finest.is_empty() or min_rows > finest["rows"].sum():
         return empty_cube(dims)
@@ -115,48 +153,116 @@ def validate_inputs(
     return depth
 
 
-def apply_null_policy(
-    data: pl.LazyFrame, measures: Cut, null_measures: NullMeasures
-) -> pl.LazyFrame:
-    """Apply ``null_measures`` to the measure columns: raise, drop incomplete rows or fill 0.
+def finite_check(name: str) -> Check:
+    """A measure must be finite once it is a Float64, as it is when summed."""
+    value = column(name).cast(pl.Float64)
+    return (f"column {name!r} is NaN or infinite", value.is_finite().not_())
 
-    The error names each measure with nulls, its null count and its first null row, a 1-based
-    position in ``data`` (for a CSV, the data row, not counting the header).
+
+def apply_policies(
+    data: pl.LazyFrame,
+    measures: Cut,
+    null_measures: NullMeasures,
+    on_invalid: OnInvalid,
+    checks: Sequence[Check],
+    *,
+    warn_note: str = "",
+) -> tuple[pl.LazyFrame, Counts]:
+    """Apply ``null_measures`` to null measures and ``on_invalid`` to rows that fail a check.
+
+    Both are decided on the values as read, in one pass: a null is never invalid, ``"zero"``
+    does not turn it into a value to check, and a row that is null and invalid is dropped once.
+    An error names each column, its number of rows and the first one, a 1-based position in
+    ``data`` (for a CSV, the data row, not counting the header).
 
     Raises:
-        ValueError: if the policy is unknown, or it is ``"error"`` and a measure has nulls.
+        ValueError: if a policy is unknown, or it is ``"error"`` and a row needs it.
     """
     if null_measures not in _NULL_POLICIES:
         raise ValueError(f"null_measures must be one of {_NULL_POLICIES}, got {null_measures!r}")
+    if on_invalid not in _INVALID_POLICIES:
+        raise ValueError(f"on_invalid must be one of {_INVALID_POLICIES}, got {on_invalid!r}")
     measures = tuple(dict.fromkeys(measures))  # the numerator may also be the denominator
+    rules = dict(checks)
+    missing = [column(m).is_null() for m in measures]
+    failing = [fails.fill_null(False) for fails in rules.values()]
+    is_null = pl.any_horizontal(*missing)
+    is_invalid = pl.any_horizontal(*failing)
     # No row-index column, so no clash with a measure of that name; arg_true is 0-based.
+    flags = {f"null{i}": flag for i, flag in enumerate(missing)}
+    flags |= {f"invalid{i}": flag for i, flag in enumerate(failing)}
     stats = (
         data.select(
-            *[column(m).is_null().sum().alias(f"{m}.count") for m in measures],
-            *[(column(m).is_null().arg_true().min() + 1).alias(f"{m}.first") for m in measures],
-            pl.any_horizontal(*[column(m).is_null() for m in measures]).sum().alias("affected"),
+            pl.len().alias("rows"),
+            *[flag.sum().alias(f"{key}.count") for key, flag in flags.items()],
+            *[(flag.arg_true().min() + 1).alias(f"{key}.first") for key, flag in flags.items()],
+            is_null.sum().alias("null"),
+            is_invalid.sum().alias("invalid"),
+            (is_null & is_invalid).sum().alias("both"),
         )
         .collect()
         .row(0, named=True)
     )
-    if not stats["affected"]:
-        return data
-    if null_measures == "error":
-        found = "; ".join(
-            f"column {m!r} is null in {_rows(stats[f'{m}.count'])}"
-            f" (first at row {stats[f'{m}.first']})"
-            for m in measures
-            if stats[f"{m}.count"]
+
+    def found(kind: str, problems: Sequence[str]) -> str:
+        return "; ".join(
+            f"{problem} in {_rows(stats[f'{kind}{i}.count'])}"
+            f" (first at row {stats[f'{kind}{i}.first']})"
+            for i, problem in enumerate(problems)
+            if stats[f"{kind}{i}.count"]
         )
+
+    if stats["null"] and null_measures == "error":
+        nulls = found("null", [f"column {m!r} is null" for m in measures])
         raise ValueError(
-            f"{found}; set null_measures (CLI: --null-measures) to 'drop' or 'zero' to proceed"
+            f"{nulls}; set null_measures (CLI: --null-measures) to 'drop' or 'zero' to proceed"
         )
-    logger.warning(
-        "null_measures=%r: %d rows have a null measure", null_measures, stats["affected"]
-    )
-    if null_measures == "drop":
-        return data.drop_nulls(pl.selectors.by_name(*measures))
-    return data.with_columns(column(m).fill_null(0) for m in measures)
+    if stats["invalid"] and on_invalid == "error":
+        raise ValueError(
+            f"{found('invalid', list(rules))}; clean the values at the source, or set on_invalid"
+            " (CLI: --on-invalid) to 'drop' to leave those rows out or 'warn' to keep them as"
+            f" they are{warn_note}"
+        )
+
+    excluded: list[pl.Expr] = []
+    dropped = 0
+    if stats["null"]:
+        logger.warning(
+            "null_measures=%r: %d rows have a null measure", null_measures, stats["null"]
+        )
+        if null_measures == "drop":
+            excluded.append(is_null)
+            dropped = stats["null"]
+    if stats["invalid"]:
+        if on_invalid == "drop":
+            excluded.append(is_invalid)
+            dropped += stats["invalid"] - (stats["both"] if null_measures == "drop" else 0)
+            action, affected = "leaving out", stats["invalid"]
+        else:
+            action = "keeping"
+            affected = stats["invalid"] - (stats["both"] if null_measures == "drop" else 0)
+        if affected:
+            logger.warning(
+                "on_invalid=%r: %s %s with an invalid value; %s",
+                on_invalid,
+                action,
+                _rows(affected),
+                found("invalid", list(rules)),
+            )
+    if excluded:
+        data = data.filter(~pl.any_horizontal(*excluded))
+    if stats["null"] and null_measures == "zero":
+        data = data.with_columns(column(m).fill_null(0) for m in measures)
+    return data, Counts(stats["rows"], stats["invalid"], dropped)
+
+
+def log_row_report(log: logging.Logger, counts: Counts, finest: pl.DataFrame, dims: Cut) -> None:
+    """Log at INFO the nulls in each dimension, then the invalid and the dropped rows."""
+    for d in dims:
+        nulls = finest.filter(column(d).is_null())["rows"].sum()
+        log.info("nulls in dimension %r: %s", d, f"{nulls:,}")
+    log.info("invalid rows: %s", f"{counts.invalid:,}")
+    log.info("dropped rows: %s", f"{counts.dropped:,}")
 
 
 def _rows(count: int) -> str:
@@ -165,13 +271,20 @@ def _rows(count: int) -> str:
 
 
 def finest_grain(
-    data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str, null_measures: NullMeasures
+    data: pl.LazyFrame,
+    dims: Cut,
+    numerator: str,
+    denominator: str,
+    null_measures: NullMeasures | None = None,
 ) -> pl.DataFrame:
     """Aggregate once to every distinct dimension combination: rows, numerator, denominator.
 
-    Nulls in the two measures are handled first, by the ``null_measures`` policy.
+    With ``null_measures``, nulls and non-finite values are handled first (``on_invalid`` is
+    ``"error"``); without it the policies have been applied already.
     """
-    data = apply_null_policy(data, (numerator, denominator), null_measures)
+    if null_measures is not None:
+        checks = [finite_check(numerator), finite_check(denominator)]
+        data, _ = apply_policies(data, (numerator, denominator), null_measures, "error", checks)
     return (
         data.select(
             *[column(d).cast(pl.String) for d in dims],
@@ -193,7 +306,9 @@ def roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
 
     Also counts the rows of ``source`` in each cell: what a restriction to the cell keeps.
     """
-    return source.group_by([column(d) for d in cut]).agg(pl.col(*_MEASURES).sum(), pl.len().alias(_GROUPS))
+    return source.group_by([column(d) for d in cut]).agg(
+        pl.col(*_MEASURES).sum(), pl.len().alias(_GROUPS)
+    )
 
 
 def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl.DataFrame:

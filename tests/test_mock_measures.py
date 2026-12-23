@@ -205,7 +205,6 @@ def frame_with(num: list[float], den: list[float]) -> pl.DataFrame:
         pytest.param(frame_with([1.0, 1.0], [2, float("-inf")]), id="-inf"),
     ],
 )
-@pytest.mark.xfail(strict=True, reason="#7: ratio-cube measures must be finite")
 def test_non_finite_measures_are_rejected(bad: pl.DataFrame) -> None:
     with pytest.raises(ValueError, match=r"\b(num|den)\b"):
         ratio_cube(bad, ["g"], "num", "den")
@@ -218,7 +217,6 @@ def test_ratio_cube_accepts_negative_and_fractional_measures() -> None:
 
 
 @pytest.mark.parametrize("token", ["nan", "inf", "-inf"])
-@pytest.mark.xfail(strict=True, reason="#7: ratio-cube must reject non-finite values by default")
 def test_cli_rejects_non_finite_values(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], token: str
 ) -> None:
@@ -237,7 +235,6 @@ def death_rows(born: str, sons: str, daughters: str) -> Case:
     [death_rows("1", "1", "1"), death_rows("-1", "0", "0"), death_rows("2", "-1", "0")],
     ids=["died>born", "negative-born", "negative-deaths"],
 )
-@pytest.mark.xfail(strict=True, reason="#7: cd-ceb must reject out-of-range counts by default")
 def test_cli_rejects_out_of_range_counts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], rows: Case
 ) -> None:
@@ -245,7 +242,6 @@ def test_cli_rejects_out_of_range_counts(
     assert len(capsys.readouterr().err.strip().splitlines()) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="#7: --on-invalid drop not implemented")
 def test_cli_on_invalid_drop_removes_the_woman(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -263,7 +259,6 @@ def run_cli(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, s
     return rc, capsys.readouterr().err
 
 
-@pytest.mark.xfail(strict=True, reason="#7: an unmatched woman must fail with --require-match")
 def test_cli_unmatched_woman_fails_when_matching_is_required(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -282,7 +277,6 @@ def test_cli_unmatched_woman_fails_when_matching_is_required(
     assert re.search(r"match|household", err, re.IGNORECASE), err
 
 
-@pytest.mark.xfail(strict=True, reason="#7: data-quality summary on stderr not implemented")
 def test_cli_summary_on_the_shipped_data(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
