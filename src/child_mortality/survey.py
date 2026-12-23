@@ -3,7 +3,9 @@
 import contextlib
 import csv
 import errno
+import itertools
 import os
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -40,7 +42,7 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
     check for surplus fields, and the shifted values would be summed.
 
     Raises:
-        ValueError: if a row has more fields than the header.
+        ValueError: if a row has more fields than the header, or the header repeats a name.
         IsADirectoryError: if ``path`` is a directory.
     """
     # Expand "~" exactly as polars does, so that the checks here look at the file polars reads.
@@ -50,6 +52,9 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
     try:
         frame = _parse(name)
         _check_last_field(name)
+    except pl.exceptions.DuplicateError:  # polars' renaming itself clashed with a header name
+        _reject_repeated_header(name)
+        raise
     except pl.exceptions.ComputeError as exc:
         if "found more fields than defined" not in str(exc):
             raise
@@ -58,6 +63,9 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
         raise ValueError(
             f"{name}: {subject} has more fields than the header (perhaps an unquoted comma)"
         ) from exc
+    # polars renames a repeated name to "x_duplicated_0"; only then is the header worth rereading
+    if any("_duplicated_" in column for column in frame.columns):
+        _reject_repeated_header(name)
     return frame.lazy()
 
 
@@ -82,6 +90,33 @@ def _check_last_field(name: str) -> None:
         if file.read() == b",":
             file.seek(0)
             _parse(file.read() + b"\n")
+
+
+def _reject_repeated_header(name: str) -> None:
+    """Raise if the header row as written repeats a name, the empty name included.
+
+    polars reads the header as data here, so quoting, a BOM and compression are handled as in the
+    load itself, and a column really called "x_duplicated_0" is not mistaken for a repeat.
+
+    Raises:
+        ValueError: if a name occurs more than once.
+    """
+    for skip in itertools.count():
+        header = pl.read_csv(
+            name,
+            has_header=False,
+            n_rows=1,
+            skip_lines=skip,
+            infer_schema=False,
+            truncate_ragged_lines=True,  # a long data row is reported by the load, not here
+            glob=False,
+        ).row(0)
+        if header != (None,):  # polars skips blank lines before the header
+            break
+    repeated = [column for column, count in Counter(c or "" for c in header).items() if count > 1]
+    if repeated:
+        names = ", ".join(map(repr, repeated))
+        raise ValueError(f"{name}: the header repeats the column name {names}")
 
 
 def _first_long_row(name: str) -> int | None:

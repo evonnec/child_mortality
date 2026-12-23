@@ -67,10 +67,11 @@ problem 1 (every cut of the first k dimensions), pass those k dimensions with `-
 
 Any CSV works with `ratio-cube`. `-d` is repeatable; `--numerator` and `--denominator` name the
 measure columns; every other column is read as a string, and `NA` or empty values are null. A row
-with more fields than the header (often an unquoted comma in a value) is an error. A file name is
-taken as it is written: `*`, `?` and `[...]` in it are not patterns, and a directory is an error.
-For example, the share of household members who are children under 5, cut by residence, electricity
-and radio, keeping only cells with at least 50 households:
+with more fields than the header (often an unquoted comma in a value) is an error, and so is a
+header that repeats a name (two unnamed columns included). A file name is taken as it is written:
+`*`, `?` and `[...]` in it are not patterns, and a directory is an error. For example, the share of
+household members who are children under 5, cut by residence, electricity and radio, keeping only
+cells with at least 50 households:
 
 ```sh
 uv run child-mortality ratio-cube data/household.csv \
@@ -121,9 +122,10 @@ cube = ratio_cube(df, ["region", "channel"], numerator="refunds", denominator="o
 ```
 
 `cd_ceb_cube`, `load_women` and `load_households` parse the whole file when called. They read the
-named file (no glob patterns) and raise `ValueError` if a row has more fields than the header. A
-`pl.scan_csv` frame of your own is not checked for that: polars skips the check when it reads only
-some of the columns, so call `.collect()` on it before passing it to `ratio_cube`.
+named file (no glob patterns) and raise `ValueError` if a row has more fields than the header or the
+header repeats a name. A `pl.scan_csv` frame of your own is not checked for surplus fields: polars
+skips the check when it reads only some of the columns, so call `.collect()` on it before passing it
+to `ratio_cube`.
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
 null_measures="error")` raises
@@ -243,8 +245,8 @@ the household file (checked at load; duplicates raise `ValueError`), and every w
 join is a left join, so unmatched women would be kept with null household columns.
 
 Both files have an unnamed leading pandas index column, which is dropped on load. The literal `NA`
-and empty fields are read as null. A row with more fields than the header stops the load. A null
-dimension value is its own cell (for example, `Time to get to water source (minutes)` is null for
+and empty fields are read as null. A row with more fields than the header stops the load, as
+does a header that repeats a name. A null dimension value is its own cell (for example, `Time to get to water source (minutes)` is null for
 161 women: 148 empty and 13 `NA`). The three count columns have no nulls in the shipped files. A
 null count is not silently read as 0, because that would sum a numerator and a denominator over
 different women. The policy (`null_measures`, `--null-measures`) is applied to the three count

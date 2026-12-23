@@ -687,7 +687,6 @@ def test_tripwire_helper_aborts_runaway_work() -> None:
 # --- new defects, to be filed (see the orchestrator's new-issues list) --------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="#23: a repeated CSV header silently uses the first column")
 def test_repeated_header_in_generic_csv_is_a_clean_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -697,9 +696,6 @@ def test_repeated_header_in_generic_csv_is_a_clean_error(
     assert re.search(r"\ba\b", line.removeprefix("child-mortality: error: ")), line
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#23: a repeated survey header silently uses the first column"
-)
 def test_repeated_header_in_survey_file_is_a_clean_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
