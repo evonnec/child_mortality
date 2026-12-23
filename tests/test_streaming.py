@@ -295,6 +295,25 @@ def test_a_second_interrupt_in_the_clean_up_still_removes_the_file(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("raised", [[PermissionError], [KeyboardInterrupt, PermissionError]])
+def test_a_clean_up_that_fails_does_not_hide_an_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: list[type[BaseException]]
+) -> None:
+    errors = iter(raised)
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        raise next(errors)
+
+    def blocks() -> Iterator[pl.DataFrame]:
+        yield rows(0, 5000)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(KeyboardInterrupt):
+        _write_cube(blocks(), tmp_path / "out.csv")
+    assert list(errors) == []
+
+
 def test_the_output_may_be_the_input(tmp_path: Path) -> None:
     argv = small_argv(tmp_path)  # reads in.csv, which must be read in full before it is replaced
     assert main([*argv, "-o", str(tmp_path / "in.csv")]) == 0
