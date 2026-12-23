@@ -552,13 +552,12 @@ docs/             RELEASING.md
 CI (`.github/workflows/ci.yml`) runs lint, format, type checks, tests (Linux, Windows and the lowest
 supported polars) and a package build with a wheel smoke test on pull requests and on pushes to
 `main`. Tests on macOS run on `main` and in releases, not on pull requests, because macOS runners
-can queue for a long time. To test a branch on macOS before merging it, start CI by hand: `gh
-workflow run ci.yml --ref <branch>`. Releases are cut from semver tags (`vX.Y.Z`): `release.yml`
+can queue for a long time. To test a branch on macOS before merging it, start CI by hand:
+`gh workflow run ci.yml --ref <branch>`. Releases are cut from semver tags (`vX.Y.Z`): `release.yml`
 verifies the tag matches the project version and is on `main`, runs the whole CI workflow on that
 commit, and creates a GitHub Release from the wheel CI tested. Publishing to PyPI is opt-in
 (repository variable `PUBLISH_TO_PYPI`) and needs reviewer approval. A manual run is a dry run
-unless you turn that
-off. See [docs/RELEASING.md](https://github.com/evonnec/child_mortality/blob/main/docs/RELEASING.md).
+unless you turn that off. See [docs/RELEASING.md](https://github.com/evonnec/child_mortality/blob/main/docs/RELEASING.md).
 
 ## License
 
