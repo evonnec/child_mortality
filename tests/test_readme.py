@@ -69,20 +69,39 @@ def test_readme_python_snippet_runs(source: str, monkeypatch: pytest.MonkeyPatch
 REPOSITORY = "https://github.com/evonnec/child_mortality/blob/main/"
 
 
-def prose() -> str:
+def prose(text: str = README) -> str:
     """The README without its fenced blocks, where "#" starts a comment and not a heading."""
-    return re.sub(r"^( *)```.*?^\1```", "", README, flags=re.MULTILINE | re.DOTALL)
+    return re.sub(r"^( *)```.*?^\1```", "", text, flags=re.MULTILINE | re.DOTALL)
 
 
-def links() -> list[str]:
-    inline = re.findall(r"\]\(([^)\s]+)", prose())
-    return inline + re.findall(r"^ *\[[^\]]+\]: *(\S+)", prose(), flags=re.MULTILINE)
+def links(text: str = README) -> list[str]:
+    """The target of every link and image: inline, by reference, or in an HTML tag."""
+    inline = re.findall(r"\]\(\s*([^)\s]+)", prose(text))
+    by_reference = re.findall(r"^ *\[[^\]]+\]:\s*(\S+)", prose(text), flags=re.MULTILINE)
+    html = re.findall(r"""<[^>]+\b(?:href|src)\s*=\s*["']([^"']+)""", prose(text))
+    return inline + by_reference + html
 
 
 def anchors() -> set[str]:
     """GitHub's anchor for each heading: lower case, no punctuation, spaces as hyphens."""
     headings = re.findall(r"^#+ +(.+?) *$", prose(), flags=re.MULTILINE)
     return {re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-") for heading in headings}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[a](docs/a.md)",
+        '![a](docs/a.md "title")',
+        "[a](\n  docs/a.md)",
+        "[a][b]\n\n[b]: docs/a.md",
+        "[a][b]\n\n[b]:\n  docs/a.md",
+        '<a href="docs/a.md">a</a>',
+        "<img width='9'\n  src='docs/a.md'>",
+    ],
+)
+def test_every_way_to_write_a_link_is_found(text: str) -> None:
+    assert links(text) == ["docs/a.md"]
 
 
 def test_readme_has_no_relative_file_link() -> None:
