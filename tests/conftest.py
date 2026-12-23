@@ -69,9 +69,12 @@ def render_value(value: object) -> str | None:
             raise TypeError(f"no rendering rule for {type(value).__name__}")
 
 
-def _sort_key(values: Sequence[str | None]) -> tuple[tuple[bool, str], ...]:
-    """The cell order: by rendered value as a string, missing last. Keep the rule here only."""
-    return tuple((v is None, v or "") for v in values)
+def _sort_key(values: Sequence[object]) -> tuple[tuple[bool, str], ...]:
+    """The order of cells, given their raw values: by rendered text, missing last.
+
+    The rule lives here only. An Enum value arrives as str, without its declared position.
+    """
+    return tuple((v is None, render_value(v) or "") for v in values)
 
 
 def naive_cube(
@@ -85,6 +88,8 @@ def naive_cube(
     null_measures: str = "error",
 ) -> list[Row]:
     """Reference implementation: group every cut straight from the raw records.
+
+    Cells are keyed by the raw values, which are rendered as text only in the output.
 
     ``null_measures`` is the policy for a null numerator or denominator: "error" raises
     ValueError, "drop" skips the whole record, "zero" counts the null as 0 on its own side.
@@ -110,9 +115,9 @@ def naive_cube(
     out: list[Row] = []
     for size in range(1, depth + 1):
         for cut in combinations(dims, size):
-            cells: dict[tuple[str | None, ...], list[float]] = {}
+            cells: dict[tuple[object, ...], list[float]] = {}
             for rec in records:
-                key = tuple(render_value(rec[d]) for d in cut)
+                key = tuple(rec[d] for d in cut)
                 acc = cells.setdefault(key, [0, 0, 0])
                 acc[0] += 1
                 acc[1] += rec[numerator]
@@ -121,7 +126,7 @@ def naive_cube(
                 rows, num, den = cells[key]
                 if rows < min_rows:
                     continue
-                values = dict(zip(cut, key, strict=True))
+                values = {d: render_value(v) for d, v in zip(cut, key, strict=True)}
                 out.append(
                     (
                         size,
