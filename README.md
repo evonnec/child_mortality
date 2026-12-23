@@ -26,8 +26,7 @@ problems are solved:
    ```
 
    ```python
-   from child_mortality import cd_ceb_cube
-   from child_mortality.survey import DIMENSIONS
+   from child_mortality import DIMENSIONS, cd_ceb_cube
 
    cube = cd_ceb_cube("data/women.csv", "data/household.csv", dimensions=DIMENSIONS[:3])
    # any frame: ratio_cube(df, dims[:3], numerator, denominator)
@@ -191,10 +190,10 @@ null_measures="error", on_invalid="error", max_cuts=None, max_cells=None, bins=N
 raises `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or
 equal to an output column name, missing columns, a non-numeric measure, a measure that is also a
 dimension, integer measures too large to sum (see [Output schema](#output-schema)), a `max_dims`
-or `min_rows` that is not an `int` (a float, a bool and a NumPy integer are not), `max_dims`
-outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures` or `on_invalid`, a
-`max_cuts` or `max_cells` that is neither None nor a positive integer, a cube over either limit,
-invalid `bins` (see [Binning](#binning)), an unusable `weight` (see [Weights](#weights)), or (with
+or `min_rows` that is not an `int` (a float and a bool are not, nor is a NumPy integer: convert it
+with `int()`), `max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`
+or `on_invalid`, a `max_cuts` or `max_cells` that is neither None nor a positive integer, a cube
+over either limit, invalid `bins` (see [Binning](#binning)), an unusable `weight` (see [Weights](#weights)), or (with
 the default `"error"` for each) a null or an invalid value in either measure. `cd_ceb_cube` takes
 the same `null_measures`, `on_invalid`, `max_cuts`, `max_cells` and `bins`, and
 `require_match=False` and `weighted=False`. The library has no limits unless you set them; the
@@ -556,8 +555,8 @@ requests. Releases are cut from semver tags (`vX.Y.Z`): `release.yml` verifies t
 the project version and is on `main`, runs the whole CI workflow on that commit, and creates a
 GitHub Release from the wheel CI tested. Publishing to PyPI is opt-in (repository variable
 `PUBLISH_TO_PYPI`) and needs reviewer approval. A manual run is a dry run unless you turn that
-off. See [docs/RELEASING.md](docs/RELEASING.md).
+off. See [docs/RELEASING.md](https://github.com/evonnec/child_mortality/blob/main/docs/RELEASING.md).
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](https://github.com/evonnec/child_mortality/blob/main/LICENSE).

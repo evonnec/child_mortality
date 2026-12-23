@@ -12,7 +12,14 @@ import pytest
 from child_mortality.cli import main
 from child_mortality.cube import NullMeasures, OnInvalid, ratio_cube
 from child_mortality.survey import cd_ceb_cube
-from conftest import DATA_DIR, HOUSEHOLD_HEADER, WOMEN_HEADER, write_csv, write_indexed_csv
+from conftest import (
+    DATA_DIR,
+    HOUSEHOLD_HEADER,
+    WOMEN_HEADER,
+    needs_data,
+    write_csv,
+    write_indexed_csv,
+)
 
 AGE = "Age in 5-year groups"
 NAN, INF = float("nan"), float("inf")
@@ -353,6 +360,7 @@ def test_report_counts_repeated_women_and_nulls(
     assert len(capsys.readouterr().err.splitlines()) == 1
 
 
+@needs_data
 def test_report_on_the_shipped_data(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO, "child_mortality"):
         cd_ceb_cube(DATA_DIR / "women.csv", DATA_DIR / "household.csv", max_dims=1)

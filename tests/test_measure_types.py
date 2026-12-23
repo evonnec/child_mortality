@@ -11,7 +11,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from child_mortality import cd_ceb_cube, iter_cd_ceb_cube, iter_ratio_cube, ratio_cube
-from child_mortality.cli import main, read_generic
+from child_mortality.cli import _read_generic, main
 from child_mortality.cube import NullMeasures, OnInvalid
 from conftest import HOUSEHOLD_HEADER, WOMEN_HEADER, ratio_matches, write_csv
 
@@ -138,7 +138,7 @@ def test_the_cli_type_comes_from_the_whole_column(
     tmp_path: Path, values: list[str], dtype: pl.DataType
 ) -> None:
     path = write_csv(tmp_path / "in.csv", ("n", "d"), [(value, "1") for value in values])
-    schema = read_generic(path, "n", "d").collect().schema
+    schema = _read_generic(path, "n", "d").collect().schema
     assert schema["n"] == dtype
     assert schema["d"] == (pl.Int64 if values else pl.Float64)
 

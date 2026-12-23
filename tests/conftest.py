@@ -13,6 +13,9 @@ type Record = Mapping[str, Any]
 type Row = tuple[Any, ...]
 
 DATA_DIR = Path(__file__).parent.parent / "data"
+# The sdist has the tests but not the survey files, which would more than double its size.
+NO_DATA = "needs the survey CSVs in data/, which the sdist leaves out"
+needs_data = pytest.mark.skipif(not DATA_DIR.is_dir(), reason=NO_DATA)
 
 WOMEN_HEADER = (
     "Cluster number",

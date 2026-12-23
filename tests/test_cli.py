@@ -9,14 +9,21 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 import polars as pl
 import pytest
 
 import child_mortality
 from child_mortality import __version__, cd_ceb_cube, ratio_cube
-from child_mortality.cli import _detach_stdout, build_parser, fail, main, read_generic, write_cube
+from child_mortality.cli import (
+    _build_parser,
+    _detach_stdout,
+    _fail,
+    _read_generic,
+    _write_cube,
+    main,
+)
 from conftest import write_csv
 
 DIM = "Type of place of residence"
@@ -238,7 +245,7 @@ def test_null_measures_count_is_reported_on_stderr(
 def test_read_generic_types(tmp_path: Path) -> None:
     rows = [("x", "p", "1", "2"), ("NA", "p", "4", "8"), ("y", "q", "", "NA")]
     path = write_csv(tmp_path / "in.csv", ("a", "b", "num", "den"), rows)
-    frame = read_generic(path, "num", "den").collect()
+    frame = _read_generic(path, "num", "den").collect()
     assert frame.schema == pl.Schema(
         {"a": pl.String, "b": pl.String, "num": pl.Int64, "den": pl.Int64}
     )
@@ -249,16 +256,16 @@ def test_read_generic_types(tmp_path: Path) -> None:
 
 def test_write_cube_stdout_and_files(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     cube = pl.DataFrame({"x": [1]})
-    write_cube(cube, None)
+    _write_cube(cube, None)
     assert capsys.readouterr().out == "x\n1\n"
-    write_cube(cube, tmp_path / "o.csv")
+    _write_cube(cube, tmp_path / "o.csv")
     assert (tmp_path / "o.csv").read_text() == "x\n1\n"
-    write_cube(cube, tmp_path / "o.parquet")
+    _write_cube(cube, tmp_path / "o.parquet")
     assert pl.read_parquet(tmp_path / "o.parquet").equals(cube)
 
 
 def test_build_parser_prog() -> None:
-    assert build_parser().prog == "child-mortality"
+    assert _build_parser().prog == "child-mortality"
 
 
 # --- error paths ---------------------------------------------------------------------------
@@ -314,6 +321,99 @@ def test_unwritable_output_location(
     )  # fmt: skip
     assert code == 2
     assert_one_line_error(capsys)
+
+
+def assert_names_only_the_output(capsys: pytest.CaptureFixture[str], name: str, code: int) -> None:
+    message = assert_one_line_error(capsys)
+    # the whole message, so neither the temporary file nor the directory it was in can slip in
+    assert message == f"child-mortality: error: {OSError(code, os.strerror(code), name)}\n"
+
+
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
+def test_an_unwritable_directory_is_reported_with_the_output_path(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    generic_csv: Path,
+    tmp_path: Path,
+    name: str,
+) -> None:
+    target = tmp_path / name
+    open_path = Path.open
+
+    def deny_csv(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.suffixes[-3::2] == [".csv", ".tmp"]:  # the Parquet file is denied by polars below
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(self))
+        return open_path(self, *args, **kwargs)
+
+    def deny_parquet(self: pl.LazyFrame, path: Path) -> None:
+        raise PermissionError(f"Permission denied (os error 13): {path}")  # as polars words it
+
+    monkeypatch.setattr(Path, "open", deny_csv)
+    monkeypatch.setattr(pl.LazyFrame, "sink_parquet", deny_parquet)
+    code = main(
+        ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num", "--denominator", "den",
+         "-o", str(target)]
+    )  # fmt: skip
+    assert code == 2
+    assert_names_only_the_output(capsys, str(target), errno.EACCES)
+    assert list(tmp_path.iterdir()) == [generic_csv]
+
+
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
+def test_a_read_only_file_system_is_reported_with_the_output_path(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    generic_csv: Path,
+    tmp_path: Path,
+    name: str,
+) -> None:
+    target = tmp_path / name
+
+    def read_only(self: Path, *args: Any, **kwargs: Any) -> Any:
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(self))
+
+    argv = ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num", "--denominator", "den"]
+    monkeypatch.setattr(Path, "open", read_only)
+    monkeypatch.setattr(Path, "unlink", read_only)  # Linux refuses even a missing file
+    code = main([*argv, "-o", str(target)])
+    assert code == 2
+    assert_names_only_the_output(capsys, str(target), errno.EROFS)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows limits the whole path instead")
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
+def test_a_name_that_is_too_long_is_reported_with_the_output_path(
+    capsys: pytest.CaptureFixture[str], generic_csv: Path, tmp_path: Path, name: str
+) -> None:
+    target = tmp_path / ("x" * 250 + name)
+    code = main(
+        ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num", "--denominator", "den",
+         "-o", str(target)]
+    )  # fmt: skip
+    assert code == 2
+    assert_names_only_the_output(capsys, str(target), errno.ENAMETOOLONG)
+    assert list(tmp_path.iterdir()) == [generic_csv]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a mode cannot make a Windows directory locked")
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
+def test_a_directory_without_write_permission(
+    capsys: pytest.CaptureFixture[str], generic_csv: Path, tmp_path: Path, name: str
+) -> None:
+    directory = tmp_path / "locked"
+    directory.mkdir(mode=0o555)
+    target = directory / name
+    try:
+        if os.access(directory, os.W_OK):
+            pytest.skip("directory is writable despite mode 555 (root)")
+        code = main(
+            ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num",
+             "--denominator", "den", "-o", str(target)]
+        )  # fmt: skip
+        assert code == 2
+        assert_names_only_the_output(capsys, str(target), errno.EACCES)
+    finally:
+        directory.chmod(0o755)
 
 
 def test_library_value_error_is_reported(
@@ -384,13 +484,13 @@ def test_usage_errors_exit_2_with_single_line(
 
 
 def test_fail_keeps_only_the_first_line(capsys: pytest.CaptureFixture[str]) -> None:
-    assert fail("first\nsecond\nthird") == 2
+    assert _fail("first\nsecond\nthird") == 2
     assert capsys.readouterr().err == "child-mortality: error: first\n"
 
 
 def test_fail_with_an_empty_message(capsys: pytest.CaptureFixture[str]) -> None:
-    assert fail("") == 2
-    assert fail("  \n") == 2
+    assert _fail("") == 2
+    assert _fail("  \n") == 2
     assert capsys.readouterr().err == "child-mortality: error: unknown error\n" * 2
 
 
@@ -411,16 +511,16 @@ def test_error_with_empty_message_is_still_a_clean_exit(
 
 @pytest.mark.parametrize("name", ["o.csv", "o.parquet"])
 def test_write_cube_leaves_no_temporary_files(tmp_path: Path, name: str) -> None:
-    write_cube(pl.DataFrame({"x": [1]}), tmp_path / name)
+    _write_cube(pl.DataFrame({"x": [1]}), tmp_path / name)
     assert [path.name for path in tmp_path.iterdir()] == [name]
 
 
 @pytest.mark.parametrize("name", ["o.csv", "o.parquet"])
 def test_write_cube_replaces_an_existing_file(tmp_path: Path, name: str) -> None:
     target = tmp_path / name
-    write_cube(pl.DataFrame({"x": [1]}), target)
+    _write_cube(pl.DataFrame({"x": [1]}), target)
     new = pl.DataFrame({"x": [2, 3]})
-    write_cube(new, target)
+    _write_cube(new, target)
     read = pl.read_parquet if name.endswith(".parquet") else pl.read_csv
     assert read(target).equals(new)
     assert [path.name for path in tmp_path.iterdir()] == [name]
@@ -445,7 +545,7 @@ def test_failed_write_keeps_the_previous_file(
     monkeypatch.setattr(pl.LazyFrame, "sink_parquet", fail_parquet)
     cube = pl.DataFrame({"x": [1]})
     with pytest.raises(OSError, match="disk full"):
-        write_cube(cube, target)
+        _write_cube(cube, target)
     assert target.read_bytes() == b"previous"
     assert [path.name for path in tmp_path.iterdir()] == [name]
 
@@ -578,7 +678,7 @@ def test_write_follows_a_symlink_and_keeps_permissions(tmp_path: Path) -> None:
     real.chmod(0o600)
     link = tmp_path / "link.csv"
     link.symlink_to(real)
-    write_cube(pl.DataFrame({"x": [1]}), link)
+    _write_cube(pl.DataFrame({"x": [1]}), link)
     assert link.is_symlink()
     assert pl.read_csv(real).equals(pl.DataFrame({"x": [1]}))
     assert real.stat().st_mode & 0o777 == 0o600
@@ -607,7 +707,7 @@ def test_a_read_only_output_is_not_replaced(tmp_path: Path) -> None:
     cube = pl.DataFrame({"x": [1]})
     try:
         with pytest.raises(PermissionError):
-            write_cube(cube, target)
+            _write_cube(cube, target)
         assert target.read_text() == "previous"
     finally:
         target.chmod(0o644)
@@ -672,10 +772,13 @@ def test_python_dash_m_error_has_exit_code_2(tmp_path: Path) -> None:
 
 def test_public_exports() -> None:
     assert set(child_mortality.__all__) == {
+        "DIMENSIONS",
         "__version__",
         "cd_ceb_cube",
         "iter_cd_ceb_cube",
         "iter_ratio_cube",
+        "load_households",
+        "load_women",
         "ratio_cube",
     }
     assert child_mortality.ratio_cube is ratio_cube

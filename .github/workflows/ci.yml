@@ -223,6 +223,22 @@ jobs:
             echo "::error::wheel must not contain tests/ or data/"
             exit 1
           fi
+      - name: Check sdist contents
+        run: |
+          shopt -s nullglob
+          sdists=(dist/*.tar.gz)
+          if (( ${#sdists[@]} != 1 )); then
+            echo "::error::Expected exactly one sdist in dist/, found ${#sdists[@]}"
+            exit 1
+          fi
+          # without the leading child_mortality-X.Y.Z/
+          tar -tzf "${sdists[0]}" | cut -d/ -f2- > "$RUNNER_TEMP/sdist-files.txt"
+          grep -qx "tests/conftest.py" "$RUNNER_TEMP/sdist-files.txt" \
+            || { echo "::error::sdist is missing tests/"; exit 1; }
+          if grep -q '^data/' "$RUNNER_TEMP/sdist-files.txt"; then
+            echo "::error::sdist must not contain data/"
+            exit 1
+          fi
       - name: Smoke-test the wheel in a fresh venv
         run: |
           wheel=$(realpath dist/*.whl)

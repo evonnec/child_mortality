@@ -19,12 +19,12 @@ from child_mortality.cli import main
 from child_mortality.cube import ratio_cube
 from child_mortality.survey import (
     NUMERATOR,
+    _join_women_households,
     cd_ceb_cube,
-    join_women_households,
     load_households,
     load_women,
 )
-from conftest import DATA_DIR, HOUSEHOLD_HEADER, WOMEN_HEADER, write_indexed_csv
+from conftest import DATA_DIR, HOUSEHOLD_HEADER, WOMEN_HEADER, needs_data, write_indexed_csv
 from mock_helpers import csv_text, last_cell, write_text
 
 AGE = "Age in 5-year groups"
@@ -168,7 +168,7 @@ def test_cli_zero_reproduces_todays_output(
 
 def test_children_died_is_null_if_one_death_count_is_null(tmp_path: Path) -> None:
     women, households = survey_files(tmp_path, CASE_B)
-    joined = join_women_households(load_women(women), load_households(households)).collect()
+    joined = _join_women_households(load_women(women), load_households(households)).collect()
     assert joined.sort("Cluster number")[NUMERATOR].to_list() == [None, 2]
 
 
@@ -179,6 +179,7 @@ def test_survey_library_drop_case_b(tmp_path: Path) -> None:
     assert cube["ratio"].to_list() == pytest.approx([2 / 3])
 
 
+@needs_data
 def test_shipped_survey_has_no_null_counts_so_its_numbers_do_not_move() -> None:
     """#5 must not change the published numbers: the three count columns have no nulls."""
     women = load_women(DATA_DIR / "women.csv").collect()
@@ -277,6 +278,7 @@ def test_cli_unmatched_woman_fails_when_matching_is_required(
     assert re.search(r"match|household", err, re.IGNORECASE), err
 
 
+@needs_data
 def test_cli_summary_on_the_shipped_data(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

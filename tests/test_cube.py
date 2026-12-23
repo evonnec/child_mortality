@@ -9,15 +9,15 @@ import pytest
 
 from child_mortality.cube import (
     NullMeasures,
-    empty_cube,
+    _empty_cube,
+    _format_cells,
+    _order_cells,
+    _restrict_to_cells,
+    _roll_up,
+    _walk_cuts,
     finest_grain,
-    format_cells,
-    order_cells,
     ratio_cube,
-    restrict_to_cells,
-    roll_up,
     validate_inputs,
-    walk_cuts,
 )
 from conftest import assert_matches_oracle, naive_cube, ratio_matches
 
@@ -235,7 +235,7 @@ def test_min_rows_equals_filtered_full_cube_including_order() -> None:
 def test_min_rows_above_total_rows_is_empty_with_schema() -> None:
     cube = ratio_cube(tiny(), ["a", "b"], "num", "den", min_rows=5)
     assert cube.is_empty()
-    assert cube.schema == empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
+    assert cube.schema == _empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
 
 
 def test_min_rows_equal_to_total_rows_keeps_only_full_cells() -> None:
@@ -261,7 +261,7 @@ def test_min_rows_stops_when_a_level_has_no_frequent_cell() -> None:
     df = pl.DataFrame({"a": ["1", "2", "3"], "b": ["x", "y", "z"], "n": [1, 1, 1], "d": [1] * 3})
     cube = ratio_cube(df, ["a", "b"], "n", "d", min_rows=2)
     assert cube.is_empty()
-    assert cube.schema == empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
+    assert cube.schema == _empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
 
 
 def test_min_rows_prunes_cells_whose_subcell_is_infrequent() -> None:
@@ -411,7 +411,7 @@ def test_dimensions_may_be_a_tuple() -> None:
 def test_empty_input_returns_empty_frame_with_schema() -> None:
     cube = ratio_cube(tiny().clear(), ["a", "b"], "num", "den")
     assert cube.is_empty()
-    assert cube.schema == empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
+    assert cube.schema == _empty_cube(("a", "b"), pl.Int64, pl.Int64).schema
     assert cube.columns == [
         "cut_size",
         "cut",
@@ -427,7 +427,7 @@ def test_empty_input_returns_empty_frame_with_schema() -> None:
 def test_empty_lazy_input_with_min_rows() -> None:
     cube = ratio_cube(tiny().clear().lazy(), ["a"], "num", "den", min_rows=3)
     assert cube.is_empty()
-    assert cube.schema == empty_cube(("a",), pl.Int64, pl.Int64).schema
+    assert cube.schema == _empty_cube(("a",), pl.Int64, pl.Int64).schema
 
 
 # --- validation ----------------------------------------------------------------------------
@@ -522,10 +522,10 @@ def test_roll_up_sums_measures_over_cut_cells() -> None:
             "denominator": [4.0, 5.0, 6.0],
         }
     )
-    result = roll_up(source, ("a",)).sort("a")
+    result = _roll_up(source, ("a",)).sort("a")
     # the last column counts the source rows in each cell
     assert result.rows() == [("x", 3, 3.0, 9.0, 2), ("y", 4, 3.0, 6.0, 1)]
-    assert roll_up(source, ("a", "b")).height == 3
+    assert _roll_up(source, ("a", "b")).height == 3
 
 
 def test_restrict_to_cells_keeps_rows_inside_the_frequent_cells() -> None:
@@ -539,7 +539,7 @@ def test_restrict_to_cells_keeps_rows_inside_the_frequent_cells() -> None:
         }
     )
     cells = pl.DataFrame({"a": pl.Series(["x", None], dtype=pl.String), "rows": [5, 5]})
-    result = restrict_to_cells(source, ("a",), cells)
+    result = _restrict_to_cells(source, ("a",), cells)
     # (y, p) is outside the frequent cells; the null a-cell matches the null key.
     kept = result.select("a", "b").sort("a", "b", nulls_last=True)
     assert kept.rows() == [("x", "p"), ("x", "q"), (None, "p")]
@@ -560,8 +560,8 @@ def abc_finest() -> pl.DataFrame:
 
 
 def test_walk_cuts_skips_a_cut_unless_every_subcut_is_frequent() -> None:
-    assert walk_cuts(abc_finest(), ("a", "b", "c"), 3, 2).keys() == {(0,), (2,), (0, 2)}
-    assert walk_cuts(abc_finest(), ("a", "b", "c"), 1, 2).keys() == {(0,), (2,)}
+    assert _walk_cuts(abc_finest(), ("a", "b", "c"), 3, 2).keys() == {(0,), (2,), (0, 2)}
+    assert _walk_cuts(abc_finest(), ("a", "b", "c"), 1, 2).keys() == {(0,), (2,)}
 
 
 def test_a_dimension_may_share_a_name_with_the_internal_group_count() -> None:
@@ -579,10 +579,10 @@ def test_walk_cuts_hands_children_only_the_columns_their_subtree_reads(
 
     def spy(source: pl.DataFrame, cut: tuple[str, ...]) -> pl.DataFrame:
         read[cut] = source.columns
-        return roll_up(source, cut)
+        return _roll_up(source, cut)
 
-    monkeypatch.setattr("child_mortality.cube.roll_up", spy)
-    walk_cuts(abc_finest(), ("a", "b", "c"), 3, 2)
+    monkeypatch.setattr("child_mortality.cube._roll_up", spy)
+    _walk_cuts(abc_finest(), ("a", "b", "c"), 3, 2)
     assert read[("a",)] == abc_finest().columns
     assert read[("a", "c")] == ["a", "c", "rows", "numerator", "denominator"]
 
@@ -595,16 +595,16 @@ def test_order_cells_sorts_ascending_with_nulls_last() -> None:
             "rows": [1, 2, 3],
         }
     )
-    assert order_cells(cells, ("a",))["a"].to_list() == ["a", "b", None]
-    assert order_cells(cells, ("b", "a"))["b"].to_list() == ["y", "z", None]
+    assert _order_cells(cells, ("a",))["a"].to_list() == ["a", "b", None]
+    assert _order_cells(cells, ("b", "a"))["b"].to_list() == ["y", "z", None]
 
 
 def test_format_cells_shapes_output_columns() -> None:
     cells = pl.DataFrame(
         {"b": ["p", "q"], "rows": [2, 1], "numerator": [3.0, 1.0], "denominator": [6.0, 0.0]}
     )
-    result = format_cells(cells, ("b",), ("a", "b"))
-    assert result.schema == empty_cube(("a", "b"), pl.Float64, pl.Float64).schema
+    result = _format_cells(cells, ("b",), ("a", "b"))
+    assert result.schema == _empty_cube(("a", "b"), pl.Float64, pl.Float64).schema
     assert result.rows() == [
         (1, "b", None, "p", 2, 3.0, 6.0, 0.5),
         (1, "b", None, "q", 1, 1.0, 0.0, None),
@@ -612,7 +612,7 @@ def test_format_cells_shapes_output_columns() -> None:
 
 
 def test_empty_cube_schema() -> None:
-    result = empty_cube(("x", "y"), pl.Float64, pl.Float64)
+    result = _empty_cube(("x", "y"), pl.Float64, pl.Float64)
     assert result.is_empty()
     assert result.schema == pl.Schema(
         {

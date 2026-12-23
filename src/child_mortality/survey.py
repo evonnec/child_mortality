@@ -1,4 +1,7 @@
-"""Under-5 mortality proxy from household surveys: CD/CEB = children died / children ever born."""
+"""Under-5 mortality proxy from household surveys: CD/CEB = children died / children ever born.
+
+Names outside ``child_mortality.__all__`` are internal and can change in any release.
+"""
 
 import contextlib
 import csv
@@ -34,6 +37,14 @@ from child_mortality.cube import (
     validate_inputs,
     weight_checks,
 )
+
+__all__ = [
+    "DIMENSIONS",
+    "cd_ceb_cube",
+    "iter_cd_ceb_cube",
+    "load_households",
+    "load_women",
+]
 
 type StrPath = str | os.PathLike[str]
 
@@ -249,15 +260,17 @@ def check_number(name: str, value: str | None, row: int | None) -> None:
 def load_women(path: StrPath, *, null_values: Sequence[str] = NA_VALUES) -> pl.LazyFrame:
     """Read the women's file; the three count columns are Int64, the rest String.
 
-    ``null_values`` are the texts read as null, as in ``read_strings``. In the join keys and
-    ``caseid``, ``NA`` and the empty field are null whatever it says, and a token of digits
-    (``"99"``) is not: there it is a number like any other.
+    ``null_values`` are the texts read as null, quoted or not; an empty field is null only if
+    ``""`` is one of them. In the join keys and ``caseid``, ``NA`` and the empty field are null
+    whatever it says, and a token of digits (``"99"``) is not: there it is a number like any other.
 
     A count column with a NaN or infinite value is Float64, because Int64 cannot hold one and
     ``on_invalid`` decides what it means. Any other value that is not a whole number is an error.
 
     Raises:
-        ValueError: as ``read_strings``, or if a count is text that is no number.
+        ValueError: if a row has more fields than the header, the header repeats a name,
+            ``null_values`` is not a sequence of strings, or a count is text that is no number.
+        IsADirectoryError: if ``path`` is a directory.
     """
     frame = _scan(path, null_values)
     return frame.with_columns(_counts(frame).values())
@@ -290,7 +303,7 @@ def load_households(path: StrPath, *, null_values: Sequence[str] = NA_VALUES) ->
     return _scan(path, null_values)
 
 
-def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.LazyFrame:
+def _join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.LazyFrame:
     """Left-join household columns onto each woman and add the ``Children died`` column.
 
     ``Children died`` is sons plus daughters who died, and null if either count is null.
@@ -429,10 +442,11 @@ def cd_ceb_cube(
     own cell, it is not counted as a null by the report, and a column of numbers holding it is
     ordered as strings.
 
-    ``weighted`` applies the women's sample weight, the column ``WEIGHT`` divided by 1,000,000, as
-    ``weight`` does in ``ratio_cube``: ``numerator`` and ``denominator`` are Float64 weighted sums
-    and ``weight_sum`` follows ``rows``. A null weight follows ``null_measures`` (``"zero"`` raises
-    for it) and a NaN, infinite or negative one ``on_invalid``.
+    ``weighted`` applies the women's sample weight, the column ``Women's individual sample weight
+    (6 decimals)`` divided by 1,000,000, as ``weight`` does in ``ratio_cube``: ``numerator`` and
+    ``denominator`` are Float64 weighted sums and ``weight_sum`` follows ``rows``. A null weight
+    follows ``null_measures`` (``"zero"`` raises for it) and a NaN, infinite or negative one
+    ``on_invalid``.
 
     ``max_cuts`` and ``max_cells`` are the limits of ``ratio_cube``. With ``min_rows == 1``, too
     many cuts are refused before either file is read.
@@ -505,7 +519,7 @@ def iter_cd_ceb_cube(
     if not weighted:
         for summed in ((DENOMINATOR,), _DEATH_COLUMNS):
             check_sum_range(women, summed)
-    joined = join_women_households(women, households)
+    joined = _join_women_households(women, households)
     if weighted:  # weighted sums are Float64, so sons + daughters is too, and cannot wrap
         # only the total: a death count can be a dimension, whose cells must read "1", not "1.0"
         sons, daughters = (pl.col(name).cast(pl.Float64) for name in _DEATH_COLUMNS)

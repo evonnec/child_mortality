@@ -13,14 +13,21 @@ The version lives in `pyproject.toml` (`project.version`) and follows
 
 - the command line (`child-mortality`: subcommands, flags, exit codes, error format), and
 - the output schema (column names, order, and types of the cube: `cut_size`, `cut`, one column
-  per dimension, `rows`, `numerator`, `denominator`, `ratio`; row ordering; null semantics), and
-- the documented Python API (`child_mortality.ratio_cube`, `child_mortality.cd_ceb_cube`,
-  and the `child_mortality.survey` and `child_mortality.cli` modules).
+  per dimension, `rows`, `weight_sum` (only with weights), `numerator`, `denominator`, `ratio`;
+  row ordering; null semantics), and
+- the logger names `child_mortality.cube` and `child_mortality.survey`, for filtering the log (the
+  wording of the messages can change), and
+- the Python API, which is exactly these names, imported from `child_mortality`:
+  `DIMENSIONS`, `__version__`, `cd_ceb_cube`, `iter_cd_ceb_cube`, `iter_ratio_cube`,
+  `load_households`, `load_women`, `ratio_cube`.
+
+Every other name, in the `cube`, `survey` and `cli` submodules too, is internal and can change in
+any release.
 
 Bumps:
 
 - MAJOR: breaking change to the output schema or row order, removed or renamed CLI flags or
-  subcommands, changed exit codes, removed or incompatible public functions, changed numeric
+  subcommands, changed exit codes, removed or incompatible public names, changed numeric
   results for the same input, or dropping a supported Python version.
 - MINOR: backwards-compatible features, such as new flags, new subcommands, new optional
   parameters, or new public functions.
@@ -97,8 +104,9 @@ Four jobs run in order; a failure stops the rest.
 2. `ci` (`contents: read`): calls `ci.yml` as a reusable workflow on the tagged commit. That is
    lint, lockfile, format and type checks, tests on Linux, macOS and Windows, tests at the lowest
    supported polars, then the build job: it builds the sdist and wheel, checks the wheel contents
-   (`py.typed` present, no `tests/` or `data/`), installs the wheel in a fresh venv and runs the CLI,
-   and uploads `dist/`. A wheel that fails any of this cannot be released.
+   (`py.typed` present, no `tests/` or `data/`) and the sdist contents (`tests/` but no `data/`;
+   the tests that need the survey files skip themselves there), installs the wheel in a fresh venv
+   and runs the CLI, and uploads `dist/`. A build that fails any of this cannot be released.
 3. `release` (the only job with `contents: write`): downloads that `dist/` artifact and creates the
    GitHub Release with generated notes and the files attached. Fails if the tag no longer points at
    the commit CI tested. Pre-releases are marked as such. It runs no project code: no dependency

@@ -21,6 +21,7 @@ from conftest import (
     WOMEN_HEADER,
     assert_matches_oracle,
     naive_cube,
+    needs_data,
     ratio_matches,
     write_indexed_csv,
 )
@@ -70,6 +71,7 @@ def stdlib_weighted() -> dict[str, tuple[float, float, float]]:
     return out
 
 
+@needs_data
 def test_the_weighted_survey_cube_matches_a_stdlib_computation() -> None:
     expected = stdlib_weighted()
     cube = cd_ceb_cube(WOMEN, HOUSEHOLDS, dimensions=[AGE], weighted=True)
@@ -87,6 +89,7 @@ def test_the_weighted_survey_cube_matches_a_stdlib_computation() -> None:
     assert round(total_ratio(cube), 6) == 0.199651
 
 
+@needs_data
 def test_cli_weighted(capsys: pytest.CaptureFixture[str]) -> None:
     argv = ["cd-ceb", "--women", str(WOMEN), "--households", str(HOUSEHOLDS), "-d", AGE]
     assert main([*argv, "--weighted"]) == 0

@@ -41,6 +41,8 @@ dev = [
 
 [tool.uv.build-backend]
 module-name = "child_mortality"
+# For downstream packagers: the tests and the document they read. The wheel is unaffected.
+source-include = ["tests/**", "docs/**"]
 
 [tool.ruff]
 target-version = "py315"
