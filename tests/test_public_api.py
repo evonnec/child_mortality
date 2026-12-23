@@ -28,6 +28,13 @@ def test_releasing_lists_exactly_the_public_names() -> None:
     assert sorted(re.findall(r"`(\w+)`", listed[1])) == sorted(child_mortality.__all__)
 
 
+def test_the_loggers_have_the_names_releasing_promises() -> None:
+    promised = re.search(r"the logger names (.*?),", RELEASING)
+    assert promised is not None
+    names = re.findall(r"`([\w.]+)`", promised[1])
+    assert names == [cube.logger.name, survey.logger.name]
+
+
 def test_readme_snippets_import_only_public_names() -> None:
     imports = [
         node

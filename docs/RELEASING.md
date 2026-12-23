@@ -15,6 +15,8 @@ The version lives in `pyproject.toml` (`project.version`) and follows
 - the output schema (column names, order, and types of the cube: `cut_size`, `cut`, one column
   per dimension, `rows`, `weight_sum` (only with weights), `numerator`, `denominator`, `ratio`;
   row ordering; null semantics), and
+- the logger names `child_mortality.cube` and `child_mortality.survey`, for filtering the log (the
+  wording of the messages can change), and
 - the Python API, which is exactly these names, imported from `child_mortality`:
   `DIMENSIONS`, `__version__`, `cd_ceb_cube`, `iter_cd_ceb_cube`, `iter_ratio_cube`,
   `load_households`, `load_women`, `ratio_cube`.
