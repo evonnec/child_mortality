@@ -15,7 +15,7 @@ from typing import NoReturn, get_args
 lazy import polars as pl
 
 from child_mortality import __version__
-from child_mortality.cube import NullMeasures, OnInvalid, column, ratio_cube
+from child_mortality.cube import NullMeasures, OnInvalid, check_limits, column, ratio_cube
 from child_mortality.survey import (
     DIMENSIONS,
     cd_ceb_cube,
@@ -27,6 +27,9 @@ EXIT_OK = 0
 EXIT_ERROR = 2
 EXIT_PIPE = 1  # stdout was closed by the reader (``| head``); nothing to report
 _WRITERS = (".csv", ".parquet")
+# The library has no limits by default; the command line does, against an accidental wide request.
+MAX_CUTS = 100_000
+MAX_CELLS = 10_000_000
 
 
 class _Parser(argparse.ArgumentParser):
@@ -95,6 +98,18 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
         "--min-rows", type=int, default=1, help="drop cells with fewer rows (default: %(default)s)"
     )
     parser.add_argument(
+        "--max-cuts",
+        type=int,
+        default=MAX_CUTS,
+        help="fail if the cube has more cuts than this (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--max-cells",
+        type=int,
+        default=MAX_CELLS,
+        help="fail if the cube has more cells than this (default: %(default)s)",
+    )
+    parser.add_argument(
         "--null-measures",
         choices=get_args(NullMeasures.__value__),
         default="error",
@@ -110,6 +125,9 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--report", action="store_true", help="print a data-quality summary to stderr"
+    )
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="print the progress of the cube to stderr"
     )
     parser.add_argument(
         "-o", "--output", type=Path, help="write .csv or .parquet (default: CSV on stdout)"
@@ -173,21 +191,38 @@ def _detach_stdout() -> None:
 
 
 class _StderrHandler(logging.Handler):
-    """Print library records as ``child-mortality: warning: ...`` (or ``report: ...`` if INFO)."""
+    """Print library records as ``child-mortality: warning: ...``.
+
+    INFO records are printed only when asked for: the progress of the walk (``progress: ...``)
+    with ``verbose``, the rest (``report: ...``) with ``report``.
+    """
+
+    def __init__(self, report: bool, verbose: bool) -> None:
+        super().__init__()
+        self.report, self.verbose = report, verbose
 
     def emit(self, record: logging.LogRecord) -> None:
-        label = "warning" if record.levelno >= logging.WARNING else "report"
+        if record.levelno >= logging.WARNING:
+            label = "warning"
+        elif getattr(record, "progress", False):
+            if not self.verbose:
+                return
+            label = "progress"
+        elif self.report:
+            label = "report"
+        else:
+            return
         print(f"{PROG}: {label}: {record.getMessage()}", file=sys.stderr)
 
 
 @contextlib.contextmanager
-def _library_log(report: bool) -> Iterator[None]:
-    """Route the library's warnings, and with ``report`` its INFO records, to stderr."""
+def _library_log(report: bool, verbose: bool) -> Iterator[None]:
+    """Route the library's warnings, and the INFO records asked for, to stderr."""
     logger = logging.getLogger("child_mortality")
-    handler = _StderrHandler(logging.INFO if report else logging.WARNING)
+    handler = _StderrHandler(report, verbose)
     level = logger.level
     logger.addHandler(handler)
-    if report:
+    if report or verbose:
         logger.setLevel(logging.INFO)
     try:
         yield
@@ -207,7 +242,11 @@ def run(args: argparse.Namespace) -> pl.DataFrame:
             null_measures=args.null_measures,
             on_invalid=args.on_invalid,
             require_match=args.require_match,
+            max_cuts=args.max_cuts,
+            max_cells=args.max_cells,
         )
+    # Too many cuts can be told from the arguments, so say so before reading the file.
+    check_limits(args.dimensions, args.max_dims, args.min_rows, args.max_cuts, args.max_cells)
     data = read_generic(args.input, args.numerator, args.denominator)
     return ratio_cube(
         data,
@@ -218,6 +257,8 @@ def run(args: argparse.Namespace) -> pl.DataFrame:
         min_rows=args.min_rows,
         null_measures=args.null_measures,
         on_invalid=args.on_invalid,
+        max_cuts=args.max_cuts,
+        max_cells=args.max_cells,
     )
 
 
@@ -231,7 +272,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if output is not None and output.suffix.lower() not in _WRITERS:
         return fail(f"output must end in .csv or .parquet, got {output.name!r}")
     try:
-        with _library_log(args.report):
+        with _library_log(args.report, args.verbose):
             cube = run(args)
         write_cube(cube, output)
     except BrokenPipeError:

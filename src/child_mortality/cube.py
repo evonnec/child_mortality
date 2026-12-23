@@ -1,7 +1,10 @@
 """Ratio metrics over every dimensional cut of a table, with iceberg pruning."""
 
 import logging
+import math
+from collections import Counter
 from collections.abc import Sequence
+from time import monotonic
 from typing import Literal, NamedTuple, get_args
 
 lazy import polars as pl
@@ -28,6 +31,10 @@ _MEASURES = ("rows", "numerator", "denominator")
 # Rows of the source in a rolled-up cell; the separator keeps it apart from every dimension name.
 _GROUPS = f"{CUT_SEPARATOR}groups"
 _NOT_FINITE = "is NaN or infinite"
+# Seconds between the running lines of a long walk.
+_PROGRESS_SECONDS = 5.0
+# Marks the log records of progress, so that the CLI can tell them from the report's.
+_PROGRESS = {"progress": True}
 # Output column names a dimension may not take.
 _RESERVED = ("cut_size", "cut", *_MEASURES, "ratio")
 
@@ -43,6 +50,79 @@ class Counts(NamedTuple):
     dropped_null: int
     dropped_invalid: int
     dropped: int
+
+
+class Tally:
+    """Count the cuts and cells of one cube, enforce the limits on them and log the progress.
+
+    Call ``count`` once after each roll-up and ``summary`` at the end. A cut is examined when it is
+    rolled up and kept when it has a frequent cell. Progress is logged at INFO, and nothing is
+    timed unless that level is enabled when the tally is made.
+    """
+
+    def __init__(self, max_cuts: int | None = None, max_cells: int | None = None) -> None:
+        self.max_cuts, self.max_cells = max_cuts, max_cells
+        self.cuts = self.cells = 0  # kept
+        # by cut size
+        self._examined: Counter[int] = Counter()
+        self._kept: Counter[int] = Counter()
+        self._cells: Counter[int] = Counter()
+        self._logging = logger.isEnabledFor(logging.INFO)
+        self._start = self._last = monotonic() if self._logging else 0.0
+
+    def count(self, size: int, cells: int) -> None:
+        """Record a rolled-up cut of ``size`` dimensions with ``cells`` frequent cells.
+
+        Raises:
+            ValueError: if the cuts or the cells kept so far pass their limit.
+        """
+        self._examined[size] += 1
+        if cells:
+            self.cuts += 1
+            self.cells += cells
+            self._kept[size] += 1
+            self._cells[size] += cells
+            if self.max_cuts is not None and self.cuts > self.max_cuts:
+                raise ValueError(
+                    f"stopped at {self.cuts:,} cuts with a frequent cell, more than"
+                    f" max_cuts={self.max_cuts:,}; raise min_rows (--min-rows), lower max_dims"
+                    " (--max-dims) or raise max_cuts (--max-cuts)"
+                )
+            if self.max_cells is not None and self.cells > self.max_cells:
+                raise ValueError(
+                    f"stopped at {self.cells:,} cells after {self.cuts:,} cuts, more than"
+                    f" max_cells={self.max_cells:,}; raise min_rows (--min-rows), lower max_dims"
+                    " (--max-dims) or raise max_cells (--max-cells)"
+                )
+        if self._logging and (now := monotonic()) - self._last >= _PROGRESS_SECONDS:
+            self._last = now
+            self._log_totals("so far", now)
+
+    def summary(self) -> None:
+        """Log one line for each cut size that was examined, then the totals."""
+        if not self._logging:
+            return
+        for size in sorted(self._examined):
+            logger.info(
+                "cuts of size %d: %s examined, %s kept, %s cells",
+                size,
+                f"{self._examined[size]:,}",
+                f"{self._kept[size]:,}",
+                f"{self._cells[size]:,}",
+                extra=_PROGRESS,
+            )
+        self._log_totals("in total", monotonic())
+
+    def _log_totals(self, when: str, now: float) -> None:
+        logger.info(
+            "cuts %s: %s examined, %s kept, %s cells, %.1f s elapsed",
+            when,
+            f"{self._examined.total():,}",
+            f"{self.cuts:,}",
+            f"{self.cells:,}",
+            now - self._start,
+            extra=_PROGRESS,
+        )
 
 
 def column(name: str) -> pl.Expr:
@@ -77,6 +157,8 @@ def ratio_cube(
     min_rows: int = 1,
     null_measures: NullMeasures = "error",
     on_invalid: OnInvalid = "error",
+    max_cuts: int | None = None,
+    max_cells: int | None = None,
 ) -> pl.DataFrame:
     """Compute ``sum(numerator) / sum(denominator)`` for every cell of every cut.
 
@@ -98,15 +180,22 @@ def ratio_cube(
     out. ``"warn"`` keeps it, so a NaN makes the ratio of its cells NaN. For ``"drop"`` and
     ``"warn"`` the number of affected rows is logged at WARNING. A null is not invalid.
 
-    Row counts, and the nulls per dimension in the rows left, are logged at INFO.
+    ``max_cuts`` and ``max_cells`` bound the cuts with a returned cell and the returned cells;
+    None (default) is no limit. A cube over a limit raises instead of being returned in part.
+    With ``min_rows == 1`` the number of cuts is known from the arguments, so too many are refused
+    before the data is aggregated; otherwise the walk stops when it passes the limit.
+
+    Row counts, and the nulls per dimension in the rows left, are logged at INFO, and so is the
+    progress of the walk: a line every few seconds and, at the end, one for each cut size.
 
     Raises:
-        ValueError: if the arguments or the columns of ``data`` are invalid.
+        ValueError: if the arguments or the columns of ``data`` are invalid, or a limit is passed.
     """
     lazy = data.lazy()
     depth = validate_inputs(
         lazy.collect_schema(), dimensions, numerator, denominator, max_dims, min_rows
     )
+    check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
     dims = tuple(dimensions)
     rows, counts = apply_policies(
         lazy,
@@ -119,16 +208,19 @@ def ratio_cube(
     if logger.isEnabledFor(logging.INFO):
         logger.info("rows read: %s", f"{counts.rows:,}")
         log_row_report(logger, counts, finest, dims)
-    return build_cube(finest, dims, depth, min_rows)
+    return build_cube(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))
 
 
-def build_cube(finest: pl.DataFrame, dims: Cut, depth: int, min_rows: int) -> pl.DataFrame:
+def build_cube(
+    finest: pl.DataFrame, dims: Cut, depth: int, min_rows: int, tally: Tally
+) -> pl.DataFrame:
     """Roll the finest grain up into every cut's frequent cells, in the documented order."""
     # min_rows above the table size can never be met: skip every cut.
     if finest.is_empty() or min_rows > finest["rows"].sum():
-        return empty_cube(dims)
-
-    parts = walk_cuts(finest, dims, depth, min_rows)
+        parts = {}
+    else:
+        parts = walk_cuts(finest, dims, depth, min_rows, tally)
+    tally.summary()
     if not parts:
         return empty_cube(dims)
     # Documented order: cut size, then itertools.combinations(dims, k) order (ascending indices).
@@ -169,6 +261,43 @@ def validate_inputs(
     if min_rows < 1:
         raise ValueError(f"min_rows must be at least 1, got {min_rows}")
     return depth
+
+
+def check_limits(
+    dimensions: Sequence[str],
+    max_dims: int | None,
+    min_rows: int,
+    max_cuts: int | None,
+    max_cells: int | None,
+) -> None:
+    """Check the two limits, and refuse from the arguments alone a cube with too many cuts.
+
+    Only with ``min_rows == 1`` is the number of cuts known in advance. It needs no data, so it
+    can be called before any is read; arguments that are wrong in themselves are left to
+    ``validate_inputs``.
+
+    Raises:
+        ValueError: if a limit is not a positive integer or None, or the cuts exceed ``max_cuts``.
+    """
+    for name, limit in (("max_cuts", max_cuts), ("max_cells", max_cells)):
+        if limit is not None:
+            require_int(name, limit)
+            if limit < 1:
+                raise ValueError(f"{name} must be at least 1, got {limit}")
+    if max_dims is not None:
+        require_int("max_dims", max_dims)
+    require_int("min_rows", min_rows)
+    n = len(dimensions)
+    depth = n if max_dims is None else max_dims
+    if max_cuts is None or min_rows != 1 or len(set(dimensions)) != n or not 1 <= depth <= n:
+        return
+    cuts = sum(math.comb(n, k) for k in range(1, depth + 1))
+    if cuts > max_cuts:
+        raise ValueError(
+            f"max_dims={depth} over {n} dimensions gives {cuts:,} cuts, more than"
+            f" max_cuts={max_cuts:,}; lower max_dims (--max-dims), raise min_rows (--min-rows)"
+            " or raise max_cuts (--max-cuts)"
+        )
 
 
 def require_int(name: str, value: object) -> None:
@@ -330,7 +459,7 @@ def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl
 
 
 def walk_cuts(
-    finest: pl.DataFrame, dims: Cut, depth: int, min_rows: int
+    finest: pl.DataFrame, dims: Cut, depth: int, min_rows: int, tally: Tally | None = None
 ) -> dict[Node, pl.DataFrame]:
     """Format the frequent cells of every cut, keyed by the cut's dimension indices.
 
@@ -344,14 +473,18 @@ def walk_cuts(
     the columns its subtree can read and, when that pays for the semi-join, to its own frequent
     cells, so roll-ups read less data with depth. At most ``depth`` restricted sources are alive
     at once. With ``min_rows == 1`` every cell is frequent and no rows are dropped.
+
+    ``tally`` counts every roll-up and stops the walk, by raising, when a limit is passed.
     """
     parts: dict[Node, pl.DataFrame] = {}
+    tally = tally or Tally()
 
     def visit(source: pl.DataFrame, parent: Node, extensions: Sequence[int]) -> None:
         for j in extensions:
             node = (j, *parent)
             cut = tuple(dims[i] for i in node)
             cells = roll_up(source, cut).filter(pl.col("rows") >= min_rows)
+            tally.count(len(node), cells.height)
             if cells.is_empty():
                 continue
             parts[node] = format_cells(order_cells(cells, cut), cut, dims)

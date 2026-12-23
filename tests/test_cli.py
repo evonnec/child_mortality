@@ -142,6 +142,8 @@ def test_cd_ceb_defaults_to_survey_dimensions(monkeypatch: pytest.MonkeyPatch) -
         "null_measures": "error",
         "on_invalid": "error",
         "require_match": False,
+        "max_cuts": 100_000,
+        "max_cells": 10_000_000,
     }
 
 

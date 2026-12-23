@@ -17,8 +17,10 @@ from child_mortality.cube import (
     Counts,
     NullMeasures,
     OnInvalid,
+    Tally,
     apply_policies,
     build_cube,
+    check_limits,
     finest_grain,
     finite_check,
     log_row_report,
@@ -278,6 +280,8 @@ def cd_ceb_cube(
     null_measures: NullMeasures = "error",
     on_invalid: OnInvalid = "error",
     require_match: bool = False,
+    max_cuts: int | None = None,
+    max_cells: int | None = None,
 ) -> pl.DataFrame:
     """Children died / children ever born for every cut of the survey dimensions.
 
@@ -293,9 +297,13 @@ def cd_ceb_cube(
     Women without a matching household keep missing household values and are logged at WARNING;
     with ``require_match`` they are an error. A data-quality summary is logged at INFO.
 
+    ``max_cuts`` and ``max_cells`` are the limits of ``ratio_cube``. With ``min_rows == 1``, too
+    many cuts are refused before either file is read.
+
     Raises:
-        ValueError: if the arguments or the files are invalid.
+        ValueError: if the arguments or the files are invalid, or a limit is passed.
     """
+    check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
     everyone = load_women(women_path)
     households = load_households(households_path)
     women, counts = apply_policies(
@@ -310,4 +318,4 @@ def cd_ceb_cube(
     finest = finest_grain(joined, dims, NUMERATOR, DENOMINATOR)
     if logger.isEnabledFor(logging.INFO):
         _log_report(everyone, households, unmatched, counts, finest, dims)
-    return build_cube(finest, dims, depth, min_rows)
+    return build_cube(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))

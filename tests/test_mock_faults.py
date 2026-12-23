@@ -542,7 +542,6 @@ def wide_argv(path: Path, n_dims: int, *extra: str) -> list[str]:
     return ["ratio-cube", str(path), *flags, "--numerator", "num", "--denominator", "den", *extra]
 
 
-@pytest.mark.xfail(strict=True, reason="#8: 20 dims at default max_dims must be refused up front")
 def test_cli_refuses_a_million_cuts_by_default(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -557,7 +556,6 @@ def test_cli_refuses_a_million_cuts_by_default(
     assert work.rollup_calls == 0
 
 
-@pytest.mark.xfail(strict=True, reason="#8: --max-cuts raises or lowers the limit")
 def test_cli_max_cuts_controls_the_limit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -575,7 +573,6 @@ def test_wide_dimension_list_is_fine_when_max_dims_bounds_the_cuts(
     assert len(lines) == 1 + 20 + 190  # header, 20 singles, C(20, 2) pairs
 
 
-@pytest.mark.xfail(strict=True, reason="#8: -v prints one progress line per level to stderr")
 def test_verbose_prints_progress_per_level_and_leaves_stdout_unchanged(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

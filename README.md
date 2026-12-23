@@ -65,6 +65,15 @@ uv run child-mortality cd-ceb \
 This caps cuts at two dimensions over all nine survey dimensions; it is not problem 1. For
 problem 1 (every cut of the first k dimensions), pass those k dimensions with `-d` (see above).
 
+For exploratory use, add a `--min-rows` such as 30. Most cells of a wide cube hold a handful of
+rows: of the 1,546,271 cells of the nine-dimension survey cube, 99.2% have fewer than 30 women, and
+`--min-rows 30` leaves 11,706:
+
+```sh
+uv run child-mortality cd-ceb \
+    --women data/women.csv --households data/household.csv --min-rows 30 -o out.csv
+```
+
 Any CSV works with `ratio-cube`. `-d` is repeatable; `--numerator` and `--denominator` name the
 measure columns; every other column is read as a string, and `NA` or empty values are null. A row
 with more fields than the header (often an unquoted comma in a value) is an error, and so is a
@@ -93,10 +102,13 @@ CLI summary (`child-mortality --help` for all flags):
 | `-d/--dimension` | Dimension column, repeatable. Required for `ratio-cube`; `cd-ceb` defaults to the nine survey dimensions. |
 | `--max-dims N` | Largest cut size, over all listed dimensions (default: all of them). Not "the first N dimensions"; to cut by the first N, list only those with `-d`. |
 | `--min-rows N` | Keep only cells with at least N rows (default 1). |
+| `--max-cuts N` | Fail if the cube has more cuts than this (default 100,000). With `--min-rows 1` the number of cuts is known from the dimensions, so it fails before the data is read; otherwise it counts the cuts that have a cell and stops when they pass N. |
+| `--max-cells N` | Fail if the cube has more cells than this (default 10,000,000). The run stops while computing and writes no output file. |
 | `--null-measures {error,drop,zero}` | What a null numerator or denominator means (default `error`): fail with a one-line message naming the column, the number of affected rows and the first one (1-based data row, header not counted); `drop` leaves such rows out entirely (complete-case); `zero` counts the null as 0 on its own side. For `drop` and `zero` the number of affected rows is printed to stderr. |
 | `--on-invalid {error,drop,warn}` | What an invalid value means (default `error`): fail with a one-line message naming the column, the number of rows and the first one; `drop` leaves such rows out; `warn` keeps the values as they are and prints how many (a NaN makes the ratio of its cells NaN). See [Checks](#checks) for what is invalid. |
 | `--require-match` | `cd-ceb` only: fail if a woman's household is not in the household file. Without it such women are kept, with missing household values, and a warning gives their number. |
 | `--report` | Print a data-quality summary to stderr: rows read, nulls per dimension in the rows left, invalid rows, and rows dropped by each policy and in all; for `cd-ceb` also rows per file, rows after the join (before any is dropped), unmatched women and duplicate women ids. |
+| `-v/--verbose` | Print the progress to stderr: a line every few seconds during a long run and, at the end, one for each cut size (cuts examined, cuts kept, cells) and a total with the elapsed time. A cut is examined when it is rolled up and kept when it has a cell. |
 | `-o/--output` | `.csv` or `.parquet` by suffix; omitted: CSV on stdout. An existing file is replaced; the new file is written under a temporary name and moved into place, so a failed write leaves the old file intact. |
 
 Errors (bad arguments, missing files, invalid data) print one line, `child-mortality: error: ...`,
@@ -132,16 +144,19 @@ skips the check when it reads only some of the columns, so call `.collect()` on 
 to `ratio_cube`.
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
-null_measures="error", on_invalid="error")` raises
+null_measures="error", on_invalid="error", max_cuts=None, max_cells=None)` raises
 `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or equal
 to an output column name, missing columns, a non-numeric measure, a measure that is also a
 dimension, a `max_dims` or `min_rows` that is not an integer (a float or a bool is not one),
 `max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`
-or `on_invalid`, or (with the default `"error"` for each) a null or an invalid value in either
-measure. `cd_ceb_cube` takes the same `null_measures` and `on_invalid`, and `require_match=False`.
+or `on_invalid`, a `max_cuts` or `max_cells` that is neither None nor a positive integer, a cube
+over either limit, or (with the default `"error"` for each) a null or an invalid value in either
+measure. `cd_ceb_cube` takes the same `null_measures`, `on_invalid`, `max_cuts` and `max_cells`, and
+`require_match=False`. The library has no limits unless you set them; the command line does.
 Warnings (rows affected by `drop`, `zero` or `warn`, and unmatched women) are logged at WARNING by
 the `child_mortality.cube` and `child_mortality.survey` loggers (with no logging configured, Python
-prints them to stderr). The counts that `--report` prints are logged at INFO by the same loggers.
+prints them to stderr). The counts that `--report` prints are logged at INFO by the same loggers, and so are the lines
+that `--verbose` prints (by `child_mortality.cube`; their records have a `progress` attribute).
 
 ### Checks
 
