@@ -9,7 +9,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 import polars as pl
 import pytest
@@ -321,6 +321,81 @@ def test_unwritable_output_location(
     )  # fmt: skip
     assert code == 2
     assert_one_line_error(capsys)
+
+
+def assert_names_only_the_output(capsys: pytest.CaptureFixture[str], name: str, code: int) -> None:
+    message = assert_one_line_error(capsys)
+    # the whole message, so neither the temporary file nor the directory it was in can slip in
+    assert message == f"child-mortality: error: {OSError(code, os.strerror(code), name)}\n"
+
+
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
+def test_an_unwritable_directory_is_reported_with_the_output_path(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    generic_csv: Path,
+    tmp_path: Path,
+    name: str,
+) -> None:
+    target = tmp_path / name
+    open_path = Path.open
+
+    def deny_csv(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.suffix == ".tmp":
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(self))
+        return open_path(self, *args, **kwargs)
+
+    def deny_parquet(self: pl.LazyFrame, path: Path) -> None:
+        raise PermissionError(f"Permission denied (os error 13): {path}")  # as polars words it
+
+    monkeypatch.setattr(Path, "open", deny_csv)
+    monkeypatch.setattr(pl.LazyFrame, "sink_parquet", deny_parquet)
+    code = main(
+        ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num", "--denominator", "den",
+         "-o", str(target)]
+    )  # fmt: skip
+    assert code == 2
+    assert_names_only_the_output(capsys, str(target), errno.EACCES)
+
+
+def test_a_read_only_file_system_is_reported_with_the_output_path(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    generic_csv: Path,
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "out.csv"
+
+    def read_only(self: Path, *args: Any, **kwargs: Any) -> Any:
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(self))
+
+    argv = ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num", "--denominator", "den"]
+    monkeypatch.setattr(Path, "open", read_only)
+    monkeypatch.setattr(Path, "unlink", read_only)  # Linux refuses even a missing file
+    code = main([*argv, "-o", str(target)])
+    assert code == 2
+    assert_names_only_the_output(capsys, str(target), errno.EROFS)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a mode cannot make a Windows directory locked")
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
+def test_a_directory_without_write_permission(
+    capsys: pytest.CaptureFixture[str], generic_csv: Path, tmp_path: Path, name: str
+) -> None:
+    directory = tmp_path / "locked"
+    directory.mkdir(mode=0o555)
+    target = directory / name
+    try:
+        if os.access(directory, os.W_OK):
+            pytest.skip("directory is writable despite mode 555 (root)")
+        code = main(
+            ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num",
+             "--denominator", "den", "-o", str(target)]
+        )  # fmt: skip
+        assert code == 2
+        assert_names_only_the_output(capsys, str(target), errno.EACCES)
+    finally:
+        directory.chmod(0o755)
 
 
 def test_library_value_error_is_reported(

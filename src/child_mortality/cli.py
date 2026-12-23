@@ -304,14 +304,23 @@ def _write_cube(cube: pl.DataFrame | Iterable[pl.DataFrame], output: Path | None
         with contextlib.suppress(FileNotFoundError):
             shutil.copymode(target, temporary)  # an existing file keeps its permissions
         temporary.replace(target)
-    except BaseException:
+    except BaseException as exc:
+        # An unlink that fails (a read-only file system) must not replace the error.
         try:
-            temporary.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
         except KeyboardInterrupt:
             # One Ctrl-C raises this twice: from the polars call it stops, and then from Python's
             # own signal handler, which runs as soon as the first is being handled.
             temporary.unlink(missing_ok=True)
             raise
+        # The user knows the output, not the temporary file. polars' PermissionError has no
+        # filename or errno: the path is only in its text.
+        if isinstance(exc, PermissionError) or (
+            isinstance(exc, OSError) and exc.filename == str(temporary)
+        ):
+            code = exc.errno or errno.EACCES
+            raise OSError(code, os.strerror(code), str(output)) from exc
         raise
 
 
