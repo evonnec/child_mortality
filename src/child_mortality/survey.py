@@ -13,12 +13,14 @@ from pathlib import Path
 lazy import polars as pl
 
 from child_mortality.cube import (
+    Bins,
     Check,
     Counts,
     NullMeasures,
     OnInvalid,
     Tally,
     apply_policies,
+    check_bins,
     check_limits,
     check_sum_range,
     collect_cube,
@@ -26,6 +28,7 @@ from child_mortality.cube import (
     finest_grain,
     finite_check,
     log_row_report,
+    order_number_text,
     validate_inputs,
 )
 
@@ -291,6 +294,7 @@ def cd_ceb_cube(
     require_match: bool = False,
     max_cuts: int | None = None,
     max_cells: int | None = None,
+    bins: Bins | None = None,
 ) -> pl.DataFrame:
     """Children died / children ever born for every cut of the survey dimensions.
 
@@ -302,6 +306,10 @@ def cd_ceb_cube(
     ``on_invalid`` says what a NaN, infinite or negative count, or more children died than born,
     means; it is applied with ``null_measures``, to the same file. ``"error"`` (default) raises,
     ``"drop"`` leaves the woman out, ``"warn"`` keeps her values as they are.
+
+    The files are read as text, so a dimension whose values are all plain numbers (household size,
+    say) is ordered by number; the others are ordered as strings. ``bins`` is that of
+    ``ratio_cube``.
 
     ``numerator`` and ``denominator`` are Int64. Only a NaN or infinite count that ``"warn"`` keeps
     makes the sum that reads its column a Float64.
@@ -328,6 +336,7 @@ def cd_ceb_cube(
         require_match=require_match,
         max_cuts=max_cuts,
         max_cells=max_cells,
+        bins=bins,
     )
     return collect_cube(blocks)
 
@@ -344,6 +353,7 @@ def iter_cd_ceb_cube(
     require_match: bool = False,
     max_cuts: int | None = None,
     max_cells: int | None = None,
+    bins: Bins | None = None,
 ) -> Iterator[pl.DataFrame]:
     """``cd_ceb_cube`` one block at a time, as ``iter_ratio_cube`` is to ``ratio_cube``.
 
@@ -354,6 +364,7 @@ def iter_cd_ceb_cube(
         ValueError: as ``cd_ceb_cube``.
     """
     check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
+    check_bins(dimensions, bins)
     everyone = _scan(women_path)
     households = load_households(households_path)
     read = _counts(everyone)
@@ -373,7 +384,7 @@ def iter_cd_ceb_cube(
     )
     unmatched = _check_matches(everyone, households, require_match)
     dims = tuple(dimensions)
-    finest = finest_grain(joined, dims, NUMERATOR, DENOMINATOR)
+    finest = finest_grain(order_number_text(joined, dims), dims, NUMERATOR, DENOMINATOR, bins)
     if logger.isEnabledFor(logging.INFO):
         _log_report(everyone, households, unmatched, counts, finest, dims)
     return cube_blocks(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))

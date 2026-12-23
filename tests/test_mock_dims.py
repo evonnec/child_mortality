@@ -31,38 +31,32 @@ def labels(frame: pl.DataFrame) -> list[str | None]:
 # --- ordering (#15) -----------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="#15: numeric dimensions must sort numerically")
 def test_integer_dimension_sorts_numerically() -> None:
     out = ratio_cube(one_dim([10, 2, 1, 11, 9, 20], pl.Int64), ["g"], "num", "den")
     assert labels(out) == ["1", "2", "9", "10", "11", "20"]
 
 
-@pytest.mark.xfail(strict=True, reason="#15: negative numbers must sort numerically")
 def test_negative_integers_sort_numerically() -> None:
     out = ratio_cube(one_dim([-1, -10, 2, 0], pl.Int64), ["g"], "num", "den")
     assert labels(out) == ["-10", "-1", "0", "2"]
 
 
-@pytest.mark.xfail(strict=True, reason="#15: float dimension sorts numerically, nulls last")
 def test_float_dimension_sorts_numerically_nulls_last() -> None:
     out = ratio_cube(one_dim([10.5, 2.25, None, 1.0], pl.Float64), ["g"], "num", "den")
     assert labels(out) == ["1.0", "2.25", "10.5", None]
 
 
-@pytest.mark.xfail(strict=True, reason="#15: -0.0 and 0.0 must be one cell")
 def test_negative_zero_and_zero_are_one_cell() -> None:
     out = ratio_cube(one_dim([-0.0, 0.0, 1.5], pl.Float64), ["g"], "num", "den")
     assert out.filter(pl.col("cut") == "g").sort("rows")["rows"].to_list() == [1, 2]
 
 
-@pytest.mark.xfail(strict=True, reason="#15: Enum dimension keeps its declared order")
 def test_enum_dimension_keeps_declared_order() -> None:
     dtype = pl.Enum(["low", "med", "high"])
     out = ratio_cube(one_dim(["high", "low", "med", "low", None], dtype), ["g"], "num", "den")
     assert labels(out) == ["low", "med", "high", None]
 
 
-@pytest.mark.xfail(strict=True, reason="#15: Enum order also applies inside multi-dimension cuts")
 def test_enum_order_inside_a_two_dimension_cut() -> None:
     dtype = pl.Enum(["low", "med", "high"])
     frame = pl.DataFrame(
@@ -77,7 +71,6 @@ def test_enum_order_inside_a_two_dimension_cut() -> None:
     assert out.select("g", "h").rows() == [("low", "x"), ("low", "y"), ("high", "x"), ("high", "y")]
 
 
-@pytest.mark.xfail(strict=True, reason="#15: household size lists 1..24 in numeric order")
 def test_survey_household_size_is_in_numeric_order() -> None:
     out = cd_ceb_cube(
         DATA_DIR / "women.csv",

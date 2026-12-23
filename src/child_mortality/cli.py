@@ -21,10 +21,12 @@ from child_mortality import __version__
 from child_mortality.cube import (
     NullMeasures,
     OnInvalid,
+    check_bins,
     check_limits,
     column,
     iter_ratio_cube,
     or_empty,
+    order_number_text,
 )
 from child_mortality.survey import DIMENSIONS, iter_cd_ceb_cube, read_strings
 
@@ -106,6 +108,15 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
         "--min-rows", type=int, default=1, help="drop cells with fewer rows (default: %(default)s)"
     )
     parser.add_argument(
+        "--bin",
+        action="append",
+        dest="bins",
+        type=_bin_spec,
+        metavar="NAME=EDGE,...",
+        help="replace a dimension's numbers with the intervals between ascending edges; "
+        "repeatable (the last '=' ends NAME)",
+    )
+    parser.add_argument(
         "--max-cuts",
         type=int,
         default=MAX_CUTS,
@@ -140,6 +151,33 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-o", "--output", type=Path, help="write .csv or .parquet (default: CSV on stdout)"
     )
+
+
+def _bin_spec(text: str) -> tuple[str, list[float]]:
+    """``NAME=EDGE,EDGE,...`` of ``--bin``; the library checks the edges themselves."""
+    name, separator, listed = text.rpartition("=")  # a name may hold "=" or ","
+    if not separator:
+        raise argparse.ArgumentTypeError(f"expected NAME=EDGE,EDGE,..., got {text!r}")
+    edges: list[float] = []
+    for edge in listed.split(",") if listed else []:
+        try:
+            edges.append(int(edge))
+        except ValueError:
+            try:
+                edges.append(float(edge))
+            except ValueError:
+                message = f"bin edge {edge!r} for {name!r} is not a number"
+                raise argparse.ArgumentTypeError(message) from None
+    return name, edges
+
+
+def _bins(specs: Sequence[tuple[str, list[float]]] | None) -> dict[str, list[float]]:
+    bins: dict[str, list[float]] = {}
+    for name, edges in specs or []:
+        if name in bins:
+            raise ValueError(f"--bin is given twice for {name!r}")
+        bins[name] = edges
+    return bins
 
 
 def read_generic(path: Path, numerator: str, denominator: str) -> pl.LazyFrame:
@@ -360,6 +398,7 @@ def _library_log(report: bool, verbose: bool) -> Iterator[None]:
 
 def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
     """The blocks of the cube asked for, or one empty block if it has none."""
+    bins = _bins(args.bins)
     if args.command == "cd-ceb":
         blocks = iter_cd_ceb_cube(
             args.women,
@@ -372,12 +411,16 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
             require_match=args.require_match,
             max_cuts=args.max_cuts,
             max_cells=args.max_cells,
+            bins=bins,
         )
     else:
-        # Too many cuts can be told from the arguments, so say so before reading the file.
+        # Too many cuts and bad bins can be told from the arguments, so say so before reading the
+        # file.
         check_limits(args.dimensions, args.max_dims, args.min_rows, args.max_cuts, args.max_cells)
+        check_bins(args.dimensions, bins)
+        frame = read_generic(args.input, args.numerator, args.denominator)
         blocks = iter_ratio_cube(
-            read_generic(args.input, args.numerator, args.denominator),
+            order_number_text(frame, args.dimensions),
             args.dimensions,
             args.numerator,
             args.denominator,
@@ -387,6 +430,7 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
             on_invalid=args.on_invalid,
             max_cuts=args.max_cuts,
             max_cells=args.max_cells,
+            bins=bins,
         )
     return or_empty(blocks)  # with no cell, a header is still written
 

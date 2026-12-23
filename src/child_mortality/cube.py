@@ -3,8 +3,8 @@
 import logging
 import math
 from collections import Counter
-from collections.abc import Generator, Iterator, Sequence
-from itertools import combinations
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from itertools import combinations, pairwise
 from time import monotonic
 from typing import Literal, NamedTuple, get_args
 
@@ -18,6 +18,8 @@ type NullMeasures = Literal["error", "drop", "zero"]
 type OnInvalid = Literal["error", "drop", "warn"]
 # A rule for a row: what to say when it fails, naming the column, and the test that is true then.
 type Check = tuple[str, pl.Expr]
+# Ascending bin edges by dimension name; see ``ratio_cube``.
+type Bins = Mapping[str, Sequence[float]]
 
 _NULL_POLICIES = get_args(NullMeasures.__value__)
 _INVALID_POLICIES = get_args(OnInvalid.__value__)
@@ -32,6 +34,8 @@ _MEASURES = ("rows", "numerator", "denominator")
 # Rows of the source in a rolled-up cell; the separator keeps it apart from every dimension name.
 _GROUPS = f"{CUT_SEPARATOR}groups"
 _NOT_FINITE = "is NaN or infinite"
+# Text that reads as a plain integer or decimal: digits, with an optional sign and point.
+_PLAIN_NUMBER = r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$"
 # Integer measures are summed as Int64, and polars wraps a sum that passes it without a word.
 _INT64_MAX = 2**63 - 1
 # Seconds between the running lines of a long walk.
@@ -163,6 +167,7 @@ def ratio_cube(
     on_invalid: OnInvalid = "error",
     max_cuts: int | None = None,
     max_cells: int | None = None,
+    bins: Bins | None = None,
 ) -> pl.DataFrame:
     """Compute ``sum(numerator) / sum(denominator)`` for every cell of every cut.
 
@@ -174,6 +179,17 @@ def ratio_cube(
     missing value), ``rows``, ``numerator``, ``denominator`` and ``ratio`` (null when the
     denominator is exactly 0). Rows are ordered by cut size, then cut, then cell values (nulls
     last).
+
+    Values are grouped and ordered in their own dtype and written as text only in the output:
+    numbers numerically (-0.0 and 0.0 are one cell; NaN is one cell, after the numbers), an Enum in
+    its declared order, False before True, dates and times by time, and strings and Categorical
+    values as strings (a Categorical's own order depends on how its values were first seen). A
+    String column of numbers is ordered as strings. A Struct is grouped and ordered by its text.
+
+    ``bins`` maps a dimension to strictly ascending edges and replaces its values with the interval
+    they fall in, written ``"< a"``, ``"[a, b)"`` (a included, b not) or ``">= z"`` and ordered as
+    intervals. A null is still its own cell, and so is NaN, written ``"NaN"``, after the intervals.
+    The column must be numeric, or text that reads as numbers.
 
     An integer measure (signed or unsigned, any width) is summed exactly, as Int64; any other
     numeric measure (Float, Decimal) as Float64, so its sums can differ in the last digits between
@@ -215,6 +231,7 @@ def ratio_cube(
         on_invalid=on_invalid,
         max_cuts=max_cuts,
         max_cells=max_cells,
+        bins=bins,
     )
     return collect_cube(blocks)
 
@@ -231,6 +248,7 @@ def iter_ratio_cube(
     on_invalid: OnInvalid = "error",
     max_cuts: int | None = None,
     max_cells: int | None = None,
+    bins: Bins | None = None,
 ) -> Iterator[pl.DataFrame]:
     """``ratio_cube`` one block at a time: a frame for each cut that has a cell, in output order.
 
@@ -251,6 +269,7 @@ def iter_ratio_cube(
         lazy.collect_schema(), dimensions, numerator, denominator, max_dims, min_rows
     )
     check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
+    check_bins(dimensions, bins)
     dims = tuple(dimensions)
     rows, counts = apply_policies(
         lazy,
@@ -259,7 +278,7 @@ def iter_ratio_cube(
         on_invalid,
         [finite_check(numerator), finite_check(denominator)],
     )
-    finest = finest_grain(rows, dims, numerator, denominator)
+    finest = finest_grain(rows, dims, numerator, denominator, bins)
     if logger.isEnabledFor(logging.INFO):
         logger.info("rows read: %s", f"{counts.rows:,}")
         log_row_report(logger, counts, finest, dims)
@@ -382,6 +401,40 @@ def check_limits(
             f" max_cuts={max_cuts:,}; lower max_dims (--max-dims), raise min_rows (--min-rows)"
             " or raise max_cuts (--max-cuts)"
         )
+
+
+def check_bins(dimensions: Sequence[str], bins: Bins | None) -> None:
+    """Check that ``bins`` names dimensions and gives each one strictly ascending finite edges.
+
+    Raises:
+        ValueError: if it does not.
+    """
+    for name, edges in (bins or {}).items():
+        if name not in dimensions:
+            raise ValueError(f"bins given for {name!r}, which is not one of the dimensions")
+        if not edges:
+            raise ValueError(f"no bin edges for {name!r}")
+        if not all(_is_edge(edge) for edge in edges):
+            raise ValueError(
+                f"bin edges for {name!r} must be finite numbers (an integer must fit in an Int64),"
+                f" got {list(edges)}"
+            )
+        if any(low >= high for low, high in pairwise(edges)):
+            raise ValueError(
+                f"bin edges for {name!r} must be strictly ascending, got {list(edges)}"
+            )
+
+
+def _is_edge(value: object) -> bool:
+    """A number polars can compare a column with."""
+    match value:
+        case bool():
+            return False
+        case int():
+            return -_INT64_MAX <= value <= _INT64_MAX
+        case float():
+            return math.isfinite(value)
+    return False
 
 
 def require_int(name: str, value: object) -> None:
@@ -554,20 +607,28 @@ def _rows(count: int) -> str:
     return f"{count} row" if count == 1 else f"{count} rows"
 
 
-def finest_grain(data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str) -> pl.DataFrame:
+def finest_grain(
+    data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str, bins: Bins | None = None
+) -> pl.DataFrame:
     """Aggregate once to every distinct dimension combination: rows, numerator, denominator.
 
     The policies for nulls and invalid values have been applied to ``data`` already. An integer
-    measure becomes Int64, any other Float64.
+    measure becomes Int64, any other Float64. A dimension in ``bins`` becomes an Enum of its
+    intervals.
+
+    Raises:
+        ValueError: if a dimension to be binned holds anything but numbers.
     """
     schema = data.collect_schema()
+    bins = bins or {}
+    _check_binnable(data, schema, list(bins))
     measures = [
         column(name).cast(pl.Int64 if schema[name].is_integer() else pl.Float64).alias(alias)
         for name, alias in ((numerator, "numerator"), (denominator, "denominator"))
     ]
-    return (
+    finest = (
         data.select(
-            *[column(d).cast(pl.String) for d in dims],
+            *[_bin(d, schema[d], bins[d]) if d in bins else _key(d, schema[d]) for d in dims],
             *measures,
         )
         .group_by(_keys(dims))
@@ -578,6 +639,120 @@ def finest_grain(data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str
         )
         .collect()
     )
+    # A value that cannot be written as text fails here, not when its block is asked for.
+    finest.select(_text(d, finest.schema[d]) for d in dims if finest.schema[d] != pl.String)
+    return finest
+
+
+def _key(name: str, dtype: pl.DataType) -> pl.Expr:
+    """The dimension ``name`` as it is grouped and sorted."""
+    # A Categorical's physical order depends on what was seen first. A Struct is keyed by its text,
+    # because two different ones can have the same text and would look like one cell given twice.
+    if dtype == pl.Categorical or dtype.is_nested():
+        return column(name).cast(pl.String)
+    if dtype.is_float():
+        # -0.0 becomes 0.0, or a cell could be written as either; adding 0.0 does not always do it
+        value = column(name)
+        return pl.when(value == 0).then(0.0).otherwise(value).alias(name)
+    return column(name)
+
+
+def _is_text(dtype: pl.DataType) -> bool:
+    return dtype in (pl.String, pl.Categorical, pl.Enum, pl.Null)
+
+
+def _check_binnable(data: pl.LazyFrame, schema: pl.Schema, names: Sequence[str]) -> None:
+    """Raise unless each column in ``names`` is numeric, or text whose every value is a number."""
+    for name in names:
+        if not (schema[name].is_numeric() or _is_text(schema[name])):
+            raise ValueError(f"cannot bin dimension {name!r} of type {schema[name]}")
+    texts = [name for name in names if _is_text(schema[name])]
+    if not texts:
+        return
+    wrong = []
+    for i, name in enumerate(texts):
+        text = column(name).cast(pl.String)
+        unreadable = text.is_not_null() & text.cast(pl.Float64, strict=False).is_null()
+        wrong.append(text.filter(unreadable).first().alias(str(i)))
+    for name, value in zip(texts, data.select(wrong).collect().row(0), strict=True):
+        if value is not None:
+            raise ValueError(f"cannot bin dimension {name!r}: {value!r} is not a number")
+
+
+def _bin(name: str, dtype: pl.DataType, edges: Sequence[float]) -> pl.Expr:
+    """The interval between ``edges`` of each value of ``name``, as an Enum in interval order."""
+    value = column(name)
+    number = value
+    if _is_text(dtype):
+        number = value.cast(pl.String).cast(pl.Float64, strict=False)
+    elif dtype in (pl.Float16, pl.Float32):
+        # as written: polars would round the edge to the column's type, and 16777217 to 16777216
+        number = value.cast(pl.String).cast(pl.Float64)
+    ends = [_edge_text(edge) for edge in edges]
+    inner = [f"[{low}, {high})" for low, high in pairwise(ends)]
+    labels = [f"< {ends[0]}", *inner, f">= {ends[-1]}", "NaN"]
+    # how many edges the value has reached is the position of its interval
+    index = pl.sum_horizontal((number >= edge).cast(pl.UInt32) for edge in edges)
+    if _is_text(dtype) or dtype.is_float():
+        index = pl.when(number.is_nan()).then(len(labels) - 1).otherwise(index)
+    return (
+        pl.when(value.is_not_null())
+        .then(index)
+        .replace_strict(range(len(labels)), labels, return_dtype=pl.Enum(labels))
+        .alias(name)
+    )
+
+
+def _edge_text(edge: float) -> str:
+    """An edge as a label shows it: 15.0 is written 15."""
+    if isinstance(edge, int):
+        return str(int(edge))
+    number = float(edge)
+    return str(int(number)) if number.is_integer() and abs(number) < 2**53 else repr(number)
+
+
+def _text(name: str, dtype: pl.DataType) -> pl.Expr:
+    """The column ``name`` as the output writes it."""
+    if dtype == pl.String:
+        return column(name)
+    if dtype == pl.Time:  # a cast drops the fraction of a second, so two cells would look alike
+        return column(name).dt.to_string("%H:%M:%S%.f")
+    return column(name).cast(pl.String)
+
+
+def order_number_text(data: pl.LazyFrame, names: Sequence[str]) -> pl.LazyFrame:
+    """Make each String column in ``names`` that holds only plain numbers sort by number.
+
+    For CSV input, where every column is read as a String. Such a column becomes an Enum of its own
+    texts, so no text changes and different texts ("1", "01", "1.0") stay different values; equal
+    numbers are ordered by their text. Every value of the column decides. Names that are not String
+    columns of ``data`` are left alone.
+
+    The order is by the Float64 nearest the number, then, for long codes that share one, by the
+    part before the decimal point as an integer (up to 38 digits).
+    """
+    schema = data.collect_schema()
+    texts = [name for name in dict.fromkeys(names) if schema.get(name) == pl.String]
+    if not texts:
+        return data
+    # numbered, because polars reads a name such as "^a.*$" as a pattern wherever it names a column
+    distinct = data.select(
+        column(name).drop_nulls().unique().implode().alias(str(i)) for i, name in enumerate(texts)
+    ).collect()
+    enums = []
+    for i, name in enumerate(texts):
+        values = distinct.get_column(str(i)).explode(empty_as_null=False)
+        if values.is_empty() or not values.str.contains(_PLAIN_NUMBER).all():
+            continue
+        frame = values.to_frame("text")
+        integer = pl.col("text").str.extract(r"^([+-]?[0-9]+)").cast(pl.Int128, strict=False)
+        ordered = frame.sort(
+            pl.col("text").cast(pl.Float64),
+            integer.fill_null(0),  # ".5" has no digit there, as "0.5" has a zero
+            "text",
+        )["text"]
+        enums.append(column(name).cast(pl.Enum(ordered)))
+    return data.with_columns(enums)
 
 
 def roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
@@ -662,10 +837,14 @@ def order_cells(cells: pl.DataFrame, cut: Cut) -> pl.DataFrame:
 
 def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
     """Shape one cut's cells into the output schema."""
+    schema = cells.schema  # built anew at each access
     return cells.select(
         pl.lit(len(cut), dtype=pl.Int64).alias("cut_size"),
         pl.lit(CUT_SEPARATOR.join(cut)).alias("cut"),
-        *[column(d) if d in cut else pl.lit(None, dtype=pl.String).alias(d) for d in dims],
+        *[
+            _text(d, schema[d]) if d in cut else pl.lit(None, dtype=pl.String).alias(d)
+            for d in dims
+        ],
         pl.col("rows"),
         pl.col("numerator"),
         pl.col("denominator"),

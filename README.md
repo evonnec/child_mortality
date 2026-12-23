@@ -105,6 +105,7 @@ CLI summary (`child-mortality --help` for all flags):
 | `-d/--dimension` | Dimension column, repeatable. Required for `ratio-cube`; `cd-ceb` defaults to the nine survey dimensions. |
 | `--max-dims N` | Largest cut size, over all listed dimensions (default: all of them). Not "the first N dimensions"; to cut by the first N, list only those with `-d`. |
 | `--min-rows N` | Keep only cells with at least N rows (default 1). |
+| `--bin NAME=EDGE,...` | Replace a dimension's numbers with the intervals between ascending edges; repeatable. See [Binning](#binning). NAME ends at the last `=`. |
 | `--max-cuts N` | Fail if the cube has more cuts than this (default 100,000). With `--min-rows 1` the number of cuts is known from the dimensions, so it fails before the data is read; otherwise it counts the cuts that have a cell and stops when they pass N. |
 | `--max-cells N` | Fail if the cube has more cells than this (default 10,000,000). The run stops while computing and writes no output file. CSV on stdout may already hold the cells computed before the limit (see below). |
 | `--null-measures {error,drop,zero}` | What a null numerator or denominator means (default `error`): fail with a one-line message naming the column, the number of affected rows and the first one (1-based data row, header not counted); `drop` leaves such rows out entirely (complete-case); `zero` counts the null as 0 on its own side. For `drop` and `zero` the number of affected rows is printed to stderr. |
@@ -180,21 +181,62 @@ skips the check when it reads only some of the columns, so call `.collect()` on 
 to `ratio_cube`.
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
-null_measures="error", on_invalid="error", max_cuts=None, max_cells=None)` raises
+null_measures="error", on_invalid="error", max_cuts=None, max_cells=None, bins=None)` raises
 `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or equal
 to an output column name, missing columns, a non-numeric measure, a measure that is also a
 dimension, integer measures too large to sum (see [Output schema](#output-schema)), a `max_dims`
 or `min_rows` that is not an `int` (a float, a bool and a NumPy integer are not), `max_dims`
 outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures` or `on_invalid`, a
-`max_cuts` or `max_cells` that is neither None nor a positive integer, a cube over either limit, or
-(with the default `"error"` for each) a null or an invalid value in either measure. `cd_ceb_cube`
-takes the same `null_measures`, `on_invalid`, `max_cuts` and `max_cells`, and
-`require_match=False`. The library has no limits unless you set them; the command line does.
+`max_cuts` or `max_cells` that is neither None nor a positive integer, a cube over either limit,
+invalid `bins` (see [Binning](#binning)), or (with the default `"error"` for each) a null or an
+invalid value in either measure. `cd_ceb_cube` takes the same `null_measures`, `on_invalid`,
+`max_cuts`, `max_cells` and `bins`, and `require_match=False`. The library has no limits unless you
+set them; the command line does.
 Warnings (rows affected by `drop`, `zero` or `warn`, and unmatched women) are logged at WARNING by
 the `child_mortality.cube` and `child_mortality.survey` loggers (with no logging configured, Python
 prints them to stderr). The counts that `--report` prints are logged at INFO by the same loggers,
 and so are the lines that `--verbose` prints (by `child_mortality.cube`; their records have a
 `progress` attribute).
+
+### Binning
+
+Raw minutes, ages and household sizes make cells too small to read. `--bin` (`bins=` in the
+library) replaces a dimension's numbers with intervals:
+
+```sh
+uv run child-mortality cd-ceb --women data/women.csv --households data/household.csv \
+    -d "Time to get to water source (minutes)" \
+    --bin "Time to get to water source (minutes)=0,1,15,30,60"
+```
+
+```python
+from child_mortality import cd_ceb_cube
+
+water = "Time to get to water source (minutes)"
+cube = cd_ceb_cube(
+    "data/women.csv",
+    "data/household.csv",
+    dimensions=[water],
+    bins={water: [0, 1, 15, 30, 60]},
+)
+```
+
+This gives 6 cells: `[0, 1)` (the code for water on premises, see [Data](#data)), `[1, 15)`,
+`[15, 30)`, `[30, 60)`, `>= 60` and the missing value.
+
+With edges `a, b, ..., z` the intervals are `< a`, `[a, b)`, ..., `>= z`: each includes its lower
+edge and not its upper one. They are ordered as intervals, and only those with rows appear. A null
+stays the missing cell; a `NaN` has its own cell, `NaN`, after the intervals. The edges must be
+finite numbers in strictly ascending order, the name must be one of the dimensions, and the column
+must be numeric or text that reads as numbers; anything else is an error.
+
+Suggested edges for the survey:
+
+| Dimension | Edges | Cells |
+| --- | --- | --- |
+| `Time to get to water source (minutes)` | `0,1,15,30,60` | 0 (on premises), under 15, 30 and 60 minutes, 60 or longer |
+| `Age of head of household` | `25,35,45,55,65` | under 25, ten-year groups, 65 and over |
+| `Number of household members` | `4,7,10` | 1-3, 4-6, 7-9, 10 or more |
 
 ### Checks
 
@@ -232,7 +274,7 @@ One row per cell. Columns, in this order:
 | --- | --- | --- |
 | `cut_size` | Int64 | Number of dimensions in the cut. |
 | `cut` | String | The cut's dimension names joined with `\|`, in the order given in `dimensions`. |
-| one column per dimension | String | The cell's value (cast to String); null when the dimension is not in the cut. A null for a dimension that *is* in the cut means a missing value; `cut` disambiguates. |
+| one column per dimension | String | The cell's value, written as text; null when the dimension is not in the cut. A null for a dimension that *is* in the cut means a missing value; `cut` disambiguates. |
 | `rows` | Int64 | Input rows in the cell, without those left out by `null_measures` or `on_invalid`. |
 | `numerator` | Int64 or Float64 | Sum of the numerator over the rows counted in `rows` (see `null_measures`). |
 | `denominator` | Int64 or Float64 | Sum of the denominator over the rows counted in `rows` (see `null_measures`). |
@@ -255,8 +297,23 @@ float denominator that should cancel out but leaves about 1e-17 (0.1 + 0.2 - 0.3
 ratio.
 
 Ordering is deterministic: by `cut_size`, then cut in `itertools.combinations(dimensions, k)`
-order, then the cell's values ascending as strings with nulls last. An empty input, or
-`min_rows` larger than the table, returns an empty frame with this schema.
+order, then the cell's values ascending, nulls last. Values are grouped and ordered in their own
+type and written as text only in the output:
+
+* numbers numerically; `-0.0` and `0.0` are one cell, and `NaN` is one cell after the numbers;
+* an Enum in its declared order;
+* `false` before `true`; dates and times by time;
+* strings as strings, and so are Categorical values (a Categorical's own order depends on which
+  value was seen first);
+* a Struct is grouped and ordered by its text.
+
+A CSV has only text. So in the CLI and in `cd_ceb_cube`, a dimension whose values are all plain
+integers or decimals (digits, with an optional sign and decimal point) is ordered by number:
+household size runs 1, 2, ... 24. Its text is kept as in the file, so `1`, `01` and `1.0` are three
+cells, ordered among themselves as strings (`01`, `1`, `1.0`). A String column of a frame you pass
+to `ratio_cube` is ordered as strings; cast it to a number or an Enum for another order.
+
+An empty input, or `min_rows` larger than the table, returns an empty frame with this schema.
 `ratio_cube(df, ..., min_rows=m)` equals `ratio_cube(df, ..., min_rows=1)` filtered to
 `rows >= m`, including row order: exactly for integer measures, and to floating-point tolerance for
 float ones.
@@ -348,6 +405,15 @@ version; read the ratios (output size, memory) rather than the seconds.
 | `data/women.csv` | 8,348 | One row per woman (23 columns). |
 | `data/household.csv` | 6,290 | One row per household. |
 | `data/subset_women.csv` | 4 | Small sample of the women's file. |
+
+Two conventions in these files matter when reading a cube:
+
+* `Time to get to water source (minutes)` is 0 for water on premises, so a 0 is not simply a very
+  short trip: every household with water piped into the dwelling (69), piped to the yard or plot
+  (130) or from rainwater (50) has 0. They are 249 of the 636 households with 0. The others use
+  another source, most often a protected well (209), and the file does not say whether it is on
+  premises as well. Keep 0 in a bin of its own.
+* `Age of head of household` runs from 15 to 95. 95 looks like a top code, "95 or older".
 
 These are the DHS Program model dataset (a public teaching dataset with a synthetic country code,
 "ZZ"). Women join to households on `Cluster number` + `Household number`; the key is unique in

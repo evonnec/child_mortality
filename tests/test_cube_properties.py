@@ -36,8 +36,7 @@ def frames(draw: st.DrawFn) -> tuple[pl.DataFrame, list[str]]:
 
 # Dimension dtypes, each with a few values so that cells repeat. The numbers and the Enum
 # categories are picked so that their order as strings differs from their own order.
-# No -0.0 and no NaN: how they group and sort is due to change (#15), and nothing here
-# should depend on today's answer.
+# No -0.0 and no NaN: the oracle keys cells by the raw value, and test_order.py covers them.
 TYPED_VALUES: dict[str, tuple[pl.DataType, list[Any]]] = {
     "string": (pl.String(), ["a", "b", "10", "9"]),
     "int": (pl.Int64(), [-2, 2, 9, 10]),
@@ -81,7 +80,17 @@ def test_typed_dimensions_and_float_measures_match_the_oracle(
     policy: NullMeasures = data.draw(st.sampled_from(["drop", "zero"]))
     actual = ratio_cube(frame, dims, "num", "den", min_rows=min_rows, null_measures=policy)
     expected = naive_cube(
-        frame.to_dicts(), dims, "num", "den", min_rows=min_rows, null_measures=policy
+        frame.to_dicts(),
+        dims,
+        "num",
+        "den",
+        min_rows=min_rows,
+        null_measures=policy,
+        enum_orders={
+            name: dtype.categories.to_list()
+            for name, dtype in frame.schema.items()
+            if isinstance(dtype, pl.Enum)
+        },
     )
     assert_matches_oracle(actual.rows(), expected, float_measures=True)
 
