@@ -118,7 +118,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # No macOS on pull requests: its runners can queue for a long time, and build waits for every
+        # OS here. It runs on main, in a release (there event_name is that of release.yml's run,
+        # never pull_request) and when this workflow is started by hand.
+        os: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '["ubuntu-latest", "windows-latest"]'
+          || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     defaults:
       run:
         shell: bash

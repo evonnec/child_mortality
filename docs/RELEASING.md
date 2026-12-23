@@ -54,7 +54,9 @@ pre-releases on GitHub.
    For a pre-release, combine bumps: `uv version --bump minor --bump alpha` (gives
    `0.2.0a1`), then `uv version --bump alpha` for `a2`, or `uv version --bump beta` /
    `--bump rc` to advance the stage. `uv version 1.0.0rc1` sets it explicitly.
-2. Merge that PR first, and make sure CI is green on `main`. Never tag an unmerged commit: the
+2. Merge that PR first, and make sure CI is green on `main`. This is the first run that tests macOS,
+   which pull requests skip. If its macOS job was cancelled because it never got a runner, rerun it
+   with `gh run rerun <run-id> --failed`. Never tag an unmerged commit: the
    release workflow fails before building if the tagged commit is not an ancestor of `main`.
 3. Pull `main` and confirm the version:
 
@@ -83,6 +85,16 @@ pre-releases on GitHub.
 6. Watch the Release workflow (Actions tab, or `gh run watch`). It fails early if the tag is
    not semver, does not equal `v` plus the project version, or is not on `main`. If PyPI
    publishing is enabled, approve the pending `pypi` deployment when prompted.
+7. After a pre-release of the same version, fix the list of PRs on the release page. GitHub starts
+   the list at the previous tag, so the notes of `v0.2.0` would list only the PRs since
+   `v0.2.0rc1`. Generate the list again from the last full release, put any summary you want above
+   it in `notes.md`, and replace the notes:
+
+   ```sh
+   gh api 'repos/{owner}/{repo}/releases/generate-notes' -f tag_name=vX.Y.Z \
+       -f previous_tag_name=vA.B.C --jq .body > notes.md   # vA.B.C: the last full release
+   gh release edit vX.Y.Z --notes-file notes.md
+   ```
 
 The workflow can also be run manually (Actions, Release, Run workflow, or `gh workflow run`).
 A manual run is a dry run unless `dry_run` is turned off. A dry run of an existing tag checks
