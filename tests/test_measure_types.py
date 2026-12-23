@@ -7,6 +7,8 @@ from typing import Any
 
 import polars as pl
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from child_mortality import cd_ceb_cube, iter_cd_ceb_cube, iter_ratio_cube, ratio_cube
 from child_mortality.cli import main, read_generic
@@ -16,7 +18,7 @@ from conftest import HOUSEHOLD_HEADER, WOMEN_HEADER, ratio_matches, write_csv
 MAX = 2**63 - 1
 INTEGERS = [
     pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.Int128,
-    pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64,
+    pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64, pl.UInt128,
 ]  # fmt: skip
 AGE = "Age in 5-year groups"
 
@@ -80,7 +82,7 @@ def test_ratio_is_null_only_for_a_zero_denominator() -> None:
     [
         ([MAX, 1], pl.Int64),
         ([-MAX, -1], pl.Int64),
-        ([MAX, -1], pl.Int64),  # in range, but only when summed in this order
+        ([MAX, -1], pl.Int64),  # the sum fits, but a cell with only the first row is at the limit
         ([-(2**63)], pl.Int64),
         ([2**63], pl.UInt64),
         ([2**64 - 1], pl.UInt64),
@@ -158,6 +160,16 @@ def test_a_whole_number_outside_int64_is_an_error(
         "child-mortality: error: column 'n' has a whole number outside the Int64 range"
         " (first at row 2)"
     )
+
+
+def test_the_cli_says_how_to_sum_what_is_too_large(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli(tmp_path, [(str(MAX), "1"), ("1", "1")]) == 2
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "'n' is too large to sum exactly" in line
+    assert "ratio-cube: write a value with a decimal point" in line
+    assert cli(tmp_path, [(str(MAX), "1"), ("1.0", "1")]) == 0
 
 
 @pytest.mark.parametrize("min_rows", ["1", "5"])
@@ -265,3 +277,23 @@ def test_deaths_are_not_limited_when_one_column_makes_their_sum_a_float(tmp_path
     paths = survey(tmp_path, *[("3", str(2**62), "NaN")] * 2)
     cube = cd_ceb_cube(*paths, dimensions=[AGE], on_invalid="warn")
     assert cube.schema["numerator"] == pl.Float64
+
+
+@settings(max_examples=100, deadline=None)
+@given(data=st.data())
+def test_sums_near_the_limit_are_exact_or_refused(data: st.DataObject) -> None:
+    """Every cell against Python's integers, in every integer type."""
+    dtype = data.draw(st.sampled_from(INTEGERS))
+    low, high = pl.select(low=dtype.min(), high=dtype.max()).row(0)
+    near = (low, high, MAX, MAX - 1, -MAX, 2**62, -(2**62), 1, 0, -1)
+    value = st.integers(low, high) | st.sampled_from([n for n in near if low <= n <= high])
+    rows = data.draw(st.lists(st.tuples(st.sampled_from("xy"), value), min_size=1, max_size=5))
+    groups, values = zip(*rows, strict=True)
+    frame = pl.DataFrame({"g": groups, "n": values}, schema={"g": pl.String, "n": dtype})
+    if sum(map(abs, values)) > MAX:
+        with pytest.raises(ValueError, match="'n' is too large to sum exactly"):
+            ratio_cube(frame, ["g"], "n", "n")
+    else:
+        cube = ratio_cube(frame, ["g"], "n", "n")
+        exact = {g: sum(n for h, n in rows if h == g) for g in groups}
+        assert dict(cube.select("g", "numerator").iter_rows()) == exact

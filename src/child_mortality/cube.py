@@ -533,7 +533,8 @@ def check_sum_range(data: pl.LazyFrame, names: Sequence[str]) -> None:
         raise ValueError(
             f"{subject}{' and '.join(map(repr, names))} {verb} too large to sum exactly: the"
             f" absolute values add up to more than {_INT64_MAX:,} (the Int64 limit); rescale, or"
-            " use Float64 to sum approximately"
+            " use Float64 (CLI ratio-cube: write a value with a decimal point) to sum"
+            " approximately"
         )
 
 

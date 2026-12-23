@@ -183,11 +183,12 @@ to `ratio_cube`.
 null_measures="error", on_invalid="error", max_cuts=None, max_cells=None)` raises
 `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or equal
 to an output column name, missing columns, a non-numeric measure, a measure that is also a
-dimension, integer measures too large to sum (see [Output schema](#output-schema)), a `max_dims` or `min_rows` that is not an `int` (a float, a bool and a NumPy integer are
-not), `max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`
-or `on_invalid`, a `max_cuts` or `max_cells` that is neither None nor a positive integer, a cube
-over either limit, or (with the default `"error"` for each) a null or an invalid value in either
-measure. `cd_ceb_cube` takes the same `null_measures`, `on_invalid`, `max_cuts` and `max_cells`, and
+dimension, integer measures too large to sum (see [Output schema](#output-schema)), a `max_dims`
+or `min_rows` that is not an `int` (a float, a bool and a NumPy integer are not), `max_dims`
+outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures` or `on_invalid`, a
+`max_cuts` or `max_cells` that is neither None nor a positive integer, a cube over either limit, or
+(with the default `"error"` for each) a null or an invalid value in either measure. `cd_ceb_cube`
+takes the same `null_measures`, `on_invalid`, `max_cuts` and `max_cells`, and
 `require_match=False`. The library has no limits unless you set them; the command line does.
 Warnings (rows affected by `drop`, `zero` or `warn`, and unmatched women) are logged at WARNING by
 the `child_mortality.cube` and `child_mortality.survey` loggers (with no logging configured, Python
@@ -240,7 +241,8 @@ One row per cell. Columns, in this order:
 An integer measure (signed or unsigned, of any width) is summed exactly, as Int64, so a sum of 73
 is written `73` in CSV. A Float or Decimal measure is summed as Float64. Each of the two measures
 has its own type, the same in every cell of a cube and in an empty one. An integer measure whose
-absolute values add up to 2<sup>63</sup> or more is an error rather than a wrapped sum.
+absolute values add up to 2<sup>63</sup> or more is an error rather than a wrapped sum: that keeps
+every possible cell in range, so it can refuse values of mixed sign whose sums would fit.
 
 The type is that of the column as given, whatever the policies leave out: a column that holds a
 `NaN` is a float column to `ratio_cube` and `ratio-cube` even if `drop` removes it. The counts of
