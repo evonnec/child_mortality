@@ -1,5 +1,6 @@
 """The cube block by block: ``iter_ratio_cube``, ``iter_cd_ceb_cube`` and the writers (#9)."""
 
+import errno
 import io
 import sys
 from collections.abc import Iterator
@@ -111,10 +112,8 @@ class Recorder(io.RawIOBase):
         return len(self.chunks[-1])
 
 
-def stdout_over(
-    monkeypatch: pytest.MonkeyPatch, stream: io.RawIOBase, **text: Any
-) -> io.TextIOWrapper[Any]:
-    wrapper = io.TextIOWrapper(stream, write_through=True, **text)  # type: ignore[type-var]
+def stdout_over(monkeypatch: pytest.MonkeyPatch, stream: Any, **text: Any) -> io.TextIOWrapper[Any]:
+    wrapper: io.TextIOWrapper[Any] = io.TextIOWrapper(stream, **text)
     monkeypatch.setattr(sys, "stdout", wrapper)
     return wrapper
 
@@ -152,11 +151,43 @@ def test_stdout_is_utf8_with_lf_whatever_its_text_mode(monkeypatch: pytest.Monke
     assert b"".join(stream.chunks) == "before\r\né\nü\n".encode()
 
 
+@pytest.mark.parametrize("stage", ["text already written", "a write", "the last flush"])
+def test_a_reader_gone_at_any_stage_is_a_quiet_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stage: str
+) -> None:
+    gone = [True]
+
+    class Pipe(Recorder):
+        def write(self, data: Any, /) -> int:
+            if gone:
+                raise OSError(errno.EINVAL, "Invalid argument")  # as Windows reports it
+            return super().write(data)
+
+    argv = small_argv(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    # Buffered, the small cube reaches the pipe only when it is flushed.
+    stdout = stdout_over(monkeypatch, Pipe() if stage == "a write" else io.BufferedWriter(Pipe()))
+    if stage == "text already written":
+        stdout.write("before\n")
+    assert main(argv) == 1
+    assert capsys.readouterr().err == ""
+    gone.clear()  # so that closing the stream does not fail
+
+
 def test_a_text_only_stdout_is_still_written(monkeypatch: pytest.MonkeyPatch) -> None:
     out = io.StringIO()
     monkeypatch.setattr(sys, "stdout", out)
     write_cube(iter([rows(0, 5000), rows(5000, 1)]), None)
     assert out.getvalue() == rows(0, 5001).write_csv()
+
+
+def test_a_closed_stdout_is_an_error_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = small_argv(tmp_path)
+    monkeypatch.setattr(sys, "stdout", None)  # as Python leaves it when the descriptor is closed
+    assert main(argv) == 2
+    assert capsys.readouterr().err.endswith("stdout is closed\n")
 
 
 def small_argv(tmp_path: Path) -> list[str]:
@@ -269,3 +300,16 @@ def test_the_output_may_be_the_input(tmp_path: Path) -> None:
     frame = table().with_columns(pl.col("num", "den").cast(pl.Float64))
     expected = ratio_cube(frame, DIMS, "num", "den").write_csv()
     assert (tmp_path / "in.csv").read_bytes() == expected.encode()
+
+
+@pytest.mark.parametrize("min_rows", [1, 2])
+def test_the_summary_is_logged_only_when_every_block_was_taken(
+    caplog: pytest.LogCaptureFixture, min_rows: int
+) -> None:
+    with caplog.at_level("INFO", "child_mortality"):
+        blocks: Any = iter_ratio_cube(table(), DIMS, "num", "den", min_rows=min_rows)
+        next(blocks)
+        blocks.close()
+        assert "in total" not in caplog.text
+        list(iter_ratio_cube(table(), DIMS, "num", "den", min_rows=min_rows))
+    assert caplog.text.count("in total") == 1

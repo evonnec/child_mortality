@@ -221,6 +221,8 @@ def _write_stdout(blocks: Iterator[pl.DataFrame]) -> None:
     Text mode would end lines with CRLF on Windows and fail on a character the console's
     encoding lacks.
     """
+    if sys.stdout is None:  # started with stdout closed (`>&-`)
+        raise OSError(errno.EBADF, "stdout is closed")
     stream = getattr(sys.stdout, "buffer", None)  # a replaced stdout may be text only
     if stream is not None:
         with _closed_pipe():
