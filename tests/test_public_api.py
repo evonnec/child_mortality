@@ -41,6 +41,14 @@ def test_readme_snippets_import_only_public_names() -> None:
         assert {alias.name for alias in node.names} <= set(child_mortality.__all__)
 
 
+def test_public_docstrings_do_not_lean_on_an_internal_name() -> None:
+    internal = {*vars(cube), *vars(survey)} - set(child_mortality.__all__)
+    for name in child_mortality.__all__:
+        function = getattr(child_mortality, name)
+        if callable(function):
+            assert internal.isdisjoint(re.findall(r"``(\w+)", function.__doc__ or "")), name
+
+
 def test_only_an_sdist_lacks_the_survey_files() -> None:
     """Without data/ the tests that need it are skipped; in a checkout that must not pass."""
     assert DATA_DIR.is_dir() or (ROOT / "PKG-INFO").is_file()
