@@ -3,7 +3,8 @@
 import logging
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from itertools import combinations
 from time import monotonic
 from typing import Literal, NamedTuple, get_args
 
@@ -189,8 +190,53 @@ def ratio_cube(
     Row counts, and the nulls per dimension in the rows left, are logged at INFO, and so is the
     progress of the walk: a line every few seconds and, at the end, one for each cut size.
 
+    This is the concatenation of the blocks of ``iter_ratio_cube``, which takes less memory when
+    the blocks can be used one at a time.
+
     Raises:
         ValueError: if the arguments or the columns of ``data`` are invalid, or a limit is passed.
+    """
+    blocks = iter_ratio_cube(
+        data,
+        dimensions,
+        numerator,
+        denominator,
+        max_dims=max_dims,
+        min_rows=min_rows,
+        null_measures=null_measures,
+        on_invalid=on_invalid,
+        max_cuts=max_cuts,
+        max_cells=max_cells,
+    )
+    return collect_cube(blocks, tuple(dimensions))
+
+
+def iter_ratio_cube(
+    data: pl.LazyFrame | pl.DataFrame,
+    dimensions: Sequence[str],
+    numerator: str,
+    denominator: str,
+    *,
+    max_dims: int | None = None,
+    min_rows: int = 1,
+    null_measures: NullMeasures = "error",
+    on_invalid: OnInvalid = "error",
+    max_cuts: int | None = None,
+    max_cells: int | None = None,
+) -> Iterator[pl.DataFrame]:
+    """``ratio_cube`` one block at a time: a frame for each cut that has a cell, in output order.
+
+    The arguments, and the result of concatenating the blocks, are those of ``ratio_cube``. An
+    empty cube has no blocks.
+
+    The call itself checks the arguments, applies the two policies and aggregates ``data``, so
+    their errors are raised before any block is asked for. With ``min_rows == 1`` each cut is then
+    computed when its block is asked for and nothing is kept, so ``max_cells`` can raise after
+    some blocks have been returned. With ``min_rows > 1`` the whole pruned walk runs before the
+    first block, and its limits raise there.
+
+    Raises:
+        ValueError: as ``ratio_cube``.
     """
     lazy = data.lazy()
     depth = validate_inputs(
@@ -209,23 +255,39 @@ def ratio_cube(
     if logger.isEnabledFor(logging.INFO):
         logger.info("rows read: %s", f"{counts.rows:,}")
         log_row_report(logger, counts, finest, dims)
-    return build_cube(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))
+    return cube_blocks(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))
 
 
-def build_cube(
+def cube_blocks(
     finest: pl.DataFrame, dims: Cut, depth: int, min_rows: int, tally: Tally
-) -> pl.DataFrame:
-    """Roll the finest grain up into every cut's frequent cells, in the documented order."""
+) -> Iterator[pl.DataFrame]:
+    """Roll the finest grain up into every cut's frequent cells, a block per cut in output order.
+
+    That order is by cut size, then ``itertools.combinations(dims, k)`` order.
+    """
     # min_rows above the table size can never be met: skip every cut.
-    if finest.is_empty() or min_rows > finest["rows"].sum():
-        parts = {}
-    else:
-        parts = walk_cuts(finest, dims, depth, min_rows, tally)
+    if not finest.is_empty() and min_rows <= finest["rows"].sum():
+        if min_rows == 1:
+            # Nothing can be pruned: each cut comes straight from the finest grain, so they can
+            # be taken in output order and none has to be kept.
+            for size in range(1, depth + 1):
+                for node in combinations(range(len(dims)), size):
+                    cut = tuple(dims[i] for i in node)
+                    cells = roll_up(finest, cut)
+                    tally.count(size, cells.height)
+                    yield format_cells(order_cells(cells, cut), cut, dims)
+        else:
+            # The walk's order is not the output order, so its cells are all kept until it ends.
+            parts = walk_cuts(finest, dims, depth, min_rows, tally)
+            for node in sorted(parts, key=lambda n: (len(n), n)):
+                yield parts.pop(node)
     tally.summary()
-    if not parts:
-        return empty_cube(dims)
-    # Documented order: cut size, then itertools.combinations(dims, k) order (ascending indices).
-    return pl.concat([parts[node] for node in sorted(parts, key=lambda n: (len(n), n))])
+
+
+def collect_cube(blocks: Iterable[pl.DataFrame], dims: Cut) -> pl.DataFrame:
+    """Concatenate the blocks of a cube; an empty frame with the schema if there are none."""
+    parts = list(blocks)
+    return pl.concat(parts) if parts else empty_cube(dims)
 
 
 def validate_inputs(

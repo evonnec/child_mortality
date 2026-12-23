@@ -3,24 +3,30 @@
 import argparse
 import contextlib
 import errno
+import io
+import itertools
 import logging
 import os
 import secrets
 import shutil
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import NoReturn, get_args
 
 lazy import polars as pl
+lazy from polars.io.plugins import register_io_source
 
 from child_mortality import __version__
-from child_mortality.cube import NullMeasures, OnInvalid, check_limits, column, ratio_cube
-from child_mortality.survey import (
-    DIMENSIONS,
-    cd_ceb_cube,
-    read_strings,
+from child_mortality.cube import (
+    NullMeasures,
+    OnInvalid,
+    check_limits,
+    column,
+    empty_cube,
+    iter_ratio_cube,
 )
+from child_mortality.survey import DIMENSIONS, iter_cd_ceb_cube, read_strings
 
 PROG = "child-mortality"
 EXIT_OK = 0
@@ -30,6 +36,8 @@ _WRITERS = (".csv", ".parquet")
 # The library has no limits by default; the command line does, against an accidental wide request.
 MAX_CUTS = 100_000
 MAX_CELLS = 10_000_000
+# Cuts can be a few rows each; they are gathered to at least this many rows before each write.
+_WRITE_ROWS = 4096
 
 
 class _Parser(argparse.ArgumentParser):
@@ -141,23 +149,20 @@ def read_generic(path: Path, numerator: str, denominator: str) -> pl.LazyFrame:
     return frame.with_columns(column(m).cast(pl.Float64) for m in measures)
 
 
-def write_cube(cube: pl.DataFrame, output: Path | None) -> None:
+def write_cube(cube: pl.DataFrame | Iterable[pl.DataFrame], output: Path | None) -> None:
     """Write the cube to ``output`` (by suffix), or as CSV to stdout.
+
+    ``cube`` is a frame, or its blocks in order (at least one, for the header). Blocks are written
+    as they come, so the whole cube is never held, and what is on stdout when a later block fails
+    stays there.
 
     A file is written under a temporary name in the same directory and then moved into place, so
     a failed write never leaves a truncated ``output`` and never damages an existing one. An
     existing ``output`` is replaced.
     """
+    blocks = _gather([cube] if isinstance(cube, pl.DataFrame) else cube)
     if output is None:
-        try:
-            sys.stdout.write(cube.write_csv())
-            sys.stdout.flush()  # surface a closed pipe here, inside main's handler
-        except OSError as exc:
-            # Windows reports a reader that went away as EINVAL rather than EPIPE.
-            windows_closed = sys.platform == "win32" and exc.errno == errno.EINVAL
-            if isinstance(exc, BrokenPipeError) or windows_closed:
-                raise BrokenPipeError(errno.EPIPE, "stdout was closed") from exc
-            raise
+        _write_stdout(blocks)
         return
     target = output.resolve()  # replace the file a symlink points at, not the link
     # Fail the way a plain open() would, naming the user's path rather than the temporary file.
@@ -170,15 +175,101 @@ def write_cube(cube: pl.DataFrame, output: Path | None) -> None:
     temporary = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
     try:
         if output.suffix.lower() == ".parquet":
-            cube.write_parquet(temporary)
+            _write_parquet(blocks, temporary)
         else:
-            cube.write_csv(temporary)
+            with temporary.open("wb") as file:
+                for i, block in enumerate(blocks):
+                    file.write(_csv_bytes(block, header=i == 0))
         with contextlib.suppress(FileNotFoundError):
             shutil.copymode(target, temporary)  # an existing file keeps its permissions
         temporary.replace(target)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def _gather(blocks: Iterable[pl.DataFrame]) -> Iterator[pl.DataFrame]:
+    """Join neighbouring blocks until each has ``_WRITE_ROWS`` rows: tiny writes are slow."""
+    pending: list[pl.DataFrame] = []
+    rows = 0
+    for block in blocks:
+        pending.append(block)
+        rows += block.height
+        if rows >= _WRITE_ROWS:
+            yield pl.concat(pending)
+            pending, rows = [], 0
+    if pending:
+        yield pl.concat(pending)
+
+
+def _csv_bytes(block: pl.DataFrame, *, header: bool) -> bytes:
+    """``block`` as UTF-8 CSV with LF line endings, on every platform."""
+    buffer = io.BytesIO()
+    block.write_csv(buffer, include_header=header)
+    return buffer.getvalue()  # shares the buffer's memory, so no second copy
+
+
+def _write_stdout(blocks: Iterator[pl.DataFrame]) -> None:
+    """Write the blocks to stdout as CSV, as bytes where stdout takes them.
+
+    Text mode would end lines with CRLF on Windows and fail on a character the console's
+    encoding lacks.
+    """
+    stream = getattr(sys.stdout, "buffer", None)  # a replaced stdout may be text only
+    if stream is not None:
+        with _closed_pipe():
+            sys.stdout.flush()  # text already written goes first
+    # The blocks are computed outside _closed_pipe: only a failed write means a closed pipe.
+    for i, block in enumerate(blocks):
+        if stream is None:
+            text = block.write_csv(include_header=i == 0)
+            with _closed_pipe():
+                sys.stdout.write(text)
+        else:
+            data = memoryview(_csv_bytes(block, header=i == 0))
+            with _closed_pipe():
+                while data:  # an unbuffered stdout (python -u) may take only part
+                    data = data[stream.write(data) :]
+    with _closed_pipe():
+        sys.stdout.flush()  # surface a closed pipe here, inside main's handler
+
+
+@contextlib.contextmanager
+def _closed_pipe() -> Iterator[None]:
+    """Report a reader of stdout that went away as ``BrokenPipeError``."""
+    try:
+        yield
+    except OSError as exc:
+        # Windows reports a reader that went away as EINVAL rather than EPIPE.
+        windows_closed = sys.platform == "win32" and exc.errno == errno.EINVAL
+        if isinstance(exc, BrokenPipeError) or windows_closed:
+            raise BrokenPipeError(errno.EPIPE, "stdout was closed") from exc
+        raise
+
+
+def _write_parquet(blocks: Iterator[pl.DataFrame], path: Path) -> None:
+    """Write the blocks to one Parquet file without holding them all.
+
+    ``sink_parquet`` pulls them from an IO source as it writes. polars marks
+    ``register_io_source`` unstable; the tests run it on the oldest and the locked version.
+    """
+    first = next(blocks)
+    rest = itertools.chain([first], blocks)
+
+    failed: list[BaseException] = []
+
+    # The whole frame is sunk, so polars asks for no projection, filter or row limit.
+    def source(*_pushdown: object) -> Iterator[pl.DataFrame]:
+        # An error that leaves here fails the sink while it may still be creating the file, which
+        # would then appear after the clean-up. So end the blocks and raise when the sink is done.
+        try:
+            yield from rest
+        except (Exception, KeyboardInterrupt) as exc:
+            failed.append(exc)
+
+    register_io_source(source, schema=first.schema).sink_parquet(path)
+    if failed:
+        raise failed[0]
 
 
 def _detach_stdout() -> None:
@@ -231,12 +322,14 @@ def _library_log(report: bool, verbose: bool) -> Iterator[None]:
         logger.removeHandler(handler)
 
 
-def run(args: argparse.Namespace) -> pl.DataFrame:
+def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
+    """The blocks of the cube asked for, or one empty block if it has none."""
+    dimensions = args.dimensions or DIMENSIONS
     if args.command == "cd-ceb":
-        return cd_ceb_cube(
+        blocks = iter_cd_ceb_cube(
             args.women,
             args.households,
-            dimensions=args.dimensions or DIMENSIONS,
+            dimensions=dimensions,
             max_dims=args.max_dims,
             min_rows=args.min_rows,
             null_measures=args.null_measures,
@@ -245,21 +338,29 @@ def run(args: argparse.Namespace) -> pl.DataFrame:
             max_cuts=args.max_cuts,
             max_cells=args.max_cells,
         )
-    # Too many cuts can be told from the arguments, so say so before reading the file.
-    check_limits(args.dimensions, args.max_dims, args.min_rows, args.max_cuts, args.max_cells)
-    data = read_generic(args.input, args.numerator, args.denominator)
-    return ratio_cube(
-        data,
-        args.dimensions,
-        args.numerator,
-        args.denominator,
-        max_dims=args.max_dims,
-        min_rows=args.min_rows,
-        null_measures=args.null_measures,
-        on_invalid=args.on_invalid,
-        max_cuts=args.max_cuts,
-        max_cells=args.max_cells,
-    )
+    else:
+        # Too many cuts can be told from the arguments, so say so before reading the file.
+        check_limits(args.dimensions, args.max_dims, args.min_rows, args.max_cuts, args.max_cells)
+        blocks = iter_ratio_cube(
+            read_generic(args.input, args.numerator, args.denominator),
+            args.dimensions,
+            args.numerator,
+            args.denominator,
+            max_dims=args.max_dims,
+            min_rows=args.min_rows,
+            null_measures=args.null_measures,
+            on_invalid=args.on_invalid,
+            max_cuts=args.max_cuts,
+            max_cells=args.max_cells,
+        )
+    return _at_least_one(blocks, tuple(dimensions))
+
+
+def _at_least_one(blocks: Iterator[pl.DataFrame], dims: tuple[str, ...]) -> Iterator[pl.DataFrame]:
+    """``blocks``, or the empty cube if there are none, so that a header is still written."""
+    first = next(blocks, None)
+    yield empty_cube(dims) if first is None else first
+    yield from blocks
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -273,8 +374,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return fail(f"output must end in .csv or .parquet, got {output.name!r}")
     try:
         with _library_log(args.report, args.verbose):
-            cube = run(args)
-        write_cube(cube, output)
+            write_cube(run(args), output)  # the cube is computed as it is written
     except BrokenPipeError:
         _detach_stdout()
         return EXIT_PIPE
