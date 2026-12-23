@@ -12,8 +12,8 @@ from child_mortality.survey import (
     JOIN_KEYS,
     NA_VALUES,
     NUMERATOR,
+    _join_women_households,
     cd_ceb_cube,
-    join_women_households,
     load_households,
     load_women,
     read_strings,
@@ -63,7 +63,7 @@ def test_loaders_accept_str_paths(women_csv: Path, households_csv: Path) -> None
 def test_join_keeps_unmatched_women_with_null_household_columns(
     women_csv: Path, households_csv: Path
 ) -> None:
-    joined = join_women_households(load_women(women_csv), load_households(households_csv))
+    joined = _join_women_households(load_women(women_csv), load_households(households_csv))
     frame = joined.collect().sort("Cluster number", "Household number", "Age in 5-year groups")
     assert frame.height == 4
     assert frame["Type of place of residence"].to_list() == ["Urban", "Urban", None, None]
@@ -73,7 +73,7 @@ def test_join_keeps_unmatched_women_with_null_household_columns(
 
 
 def test_join_suffixes_overlapping_columns(women_csv: Path, households_csv: Path) -> None:
-    joined = join_women_households(load_women(women_csv), load_households(households_csv))
+    joined = _join_women_households(load_women(women_csv), load_households(households_csv))
     columns = joined.collect_schema().names()
     assert "Age in 5-year groups" in columns
     assert "Age in 5-year groups_household" in columns
@@ -84,7 +84,7 @@ def test_join_suffixes_overlapping_columns(women_csv: Path, households_csv: Path
 
 
 def test_children_died_is_sons_plus_daughters(women_csv: Path, households_csv: Path) -> None:
-    joined = join_women_households(load_women(women_csv), load_households(households_csv))
+    joined = _join_women_households(load_women(women_csv), load_households(households_csv))
     frame = joined.collect()
     assert frame.schema[NUMERATOR] == pl.Int64
     # (1, 0) -> 1; (0, 2) -> 2; (NA, NA) -> null; (NA, 1) -> null (an unknown count is unknown)
@@ -173,7 +173,7 @@ def test_duplicate_household_keys_raise(tmp_path: Path, women_csv: Path) -> None
         [("1", "1", "Urban", "40"), ("1", "1", "Rural", "41")],
     )
     with pytest.raises(ValueError, match="not unique"):
-        join_women_households(load_women(women_csv), load_households(households))
+        _join_women_households(load_women(women_csv), load_households(households))
 
 
 def test_cd_ceb_cube_with_custom_dimensions(women_csv: Path, households_csv: Path) -> None:

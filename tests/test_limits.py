@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 from child_mortality import cd_ceb_cube, ratio_cube
-from child_mortality.cli import build_parser, main
+from child_mortality.cli import _build_parser, main
 from child_mortality.survey import DIMENSIONS
 from conftest import DATA_DIR
 from mock_helpers import observe, run_cli, write_text
@@ -33,7 +33,7 @@ def small_csv(tmp_path: Path) -> list[str]:
 
 
 def test_cli_default_limits() -> None:
-    args = build_parser().parse_args(["cd-ceb", "--women", "w", "--households", "h"])
+    args = _build_parser().parse_args(["cd-ceb", "--women", "w", "--households", "h"])
     assert (args.max_cuts, args.max_cells, args.verbose) == (100_000, 10_000_000, False)
 
 
@@ -62,8 +62,8 @@ def test_a_cut_that_alone_passes_the_limit_is_not_sorted_or_formatted(
     def no_work(*_: object) -> pl.DataFrame:
         raise AssertionError("the cut was sorted or formatted")
 
-    monkeypatch.setattr("child_mortality.cube.order_cells", no_work)
-    monkeypatch.setattr("child_mortality.cube.format_cells", no_work)
+    monkeypatch.setattr("child_mortality.cube._order_cells", no_work)
+    monkeypatch.setattr("child_mortality.cube._format_cells", no_work)
     with pytest.raises(ValueError, match="stopped at 2 cells after 1 cut, more than max_cells=1;"):
         cube(max_cells=1)
 

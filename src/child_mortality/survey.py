@@ -1,4 +1,7 @@
-"""Under-5 mortality proxy from household surveys: CD/CEB = children died / children ever born."""
+"""Under-5 mortality proxy from household surveys: CD/CEB = children died / children ever born.
+
+Names outside ``child_mortality.__all__`` are internal and can change in any release.
+"""
 
 import contextlib
 import csv
@@ -34,6 +37,14 @@ from child_mortality.cube import (
     validate_inputs,
     weight_checks,
 )
+
+__all__ = [
+    "DIMENSIONS",
+    "cd_ceb_cube",
+    "iter_cd_ceb_cube",
+    "load_households",
+    "load_women",
+]
 
 type StrPath = str | os.PathLike[str]
 
@@ -290,7 +301,7 @@ def load_households(path: StrPath, *, null_values: Sequence[str] = NA_VALUES) ->
     return _scan(path, null_values)
 
 
-def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.LazyFrame:
+def _join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.LazyFrame:
     """Left-join household columns onto each woman and add the ``Children died`` column.
 
     ``Children died`` is sons plus daughters who died, and null if either count is null.
@@ -505,7 +516,7 @@ def iter_cd_ceb_cube(
     if not weighted:
         for summed in ((DENOMINATOR,), _DEATH_COLUMNS):
             check_sum_range(women, summed)
-    joined = join_women_households(women, households)
+    joined = _join_women_households(women, households)
     if weighted:  # weighted sums are Float64, so sons + daughters is too, and cannot wrap
         # only the total: a death count can be a dimension, whose cells must read "1", not "1.0"
         sons, daughters = (pl.col(name).cast(pl.Float64) for name in _DEATH_COLUMNS)

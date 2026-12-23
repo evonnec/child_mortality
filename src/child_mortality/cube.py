@@ -1,4 +1,7 @@
-"""Ratio metrics over every dimensional cut of a table, with iceberg pruning."""
+"""Ratio metrics over every dimensional cut of a table, with iceberg pruning.
+
+Names outside ``child_mortality.__all__`` are internal and can change in any release.
+"""
 
 import logging
 import math
@@ -9,6 +12,8 @@ from time import monotonic
 from typing import Literal, NamedTuple, get_args
 
 lazy import polars as pl
+
+__all__ = ["iter_ratio_cube", "ratio_cube"]
 
 # A cut is a subset of the dimensions, kept in the caller's dimension order.
 type Cut = tuple[str, ...]
@@ -316,17 +321,17 @@ def cube_blocks(
             for size in range(1, depth + 1):
                 for node in combinations(range(len(dims)), size):
                     cut = tuple(dims[i] for i in node)
-                    cells = roll_up(finest, cut)
+                    cells = _roll_up(finest, cut)
                     tally.count(size, cells.height)
-                    yield format_cells(order_cells(cells, cut), cut, dims)
+                    yield _format_cells(_order_cells(cells, cut), cut, dims)
         else:
             # The walk's order is not the output order, so its cells are all kept until it ends.
-            parts = walk_cuts(finest, dims, depth, min_rows, tally)
+            parts = _walk_cuts(finest, dims, depth, min_rows, tally)
             for node in sorted(parts, key=lambda n: (len(n), n)):
                 yield parts.pop(node)
     tally.summary()
     schema = finest.schema
-    return empty_cube(dims, schema["numerator"], schema["denominator"], _WEIGHT in schema)
+    return _empty_cube(dims, schema["numerator"], schema["denominator"], _WEIGHT in schema)
 
 
 def or_empty(blocks: Iterator[pl.DataFrame]) -> Iterator[pl.DataFrame]:
@@ -356,8 +361,8 @@ def validate_inputs(
 ) -> int:
     """Check the arguments against ``schema``; return the resolved ``max_dims``."""
     if max_dims is not None:
-        require_int("max_dims", max_dims)
-    require_int("min_rows", min_rows)
+        _require_int("max_dims", max_dims)
+    _require_int("min_rows", min_rows)
     if not dimensions:
         raise ValueError("at least one dimension is required")
     if len(set(dimensions)) != len(dimensions):
@@ -408,12 +413,12 @@ def check_limits(
     """
     for name, limit in (("max_cuts", max_cuts), ("max_cells", max_cells)):
         if limit is not None:
-            require_int(name, limit)
+            _require_int(name, limit)
             if limit < 1:
                 raise ValueError(f"{name} must be at least 1, got {limit}")
     if max_dims is not None:
-        require_int("max_dims", max_dims)
-    require_int("min_rows", min_rows)
+        _require_int("max_dims", max_dims)
+    _require_int("min_rows", min_rows)
     n = len(dimensions)
     depth = n if max_dims is None else max_dims
     if max_cuts is None or min_rows != 1 or len(set(dimensions)) != n or not 1 <= depth <= n:
@@ -461,7 +466,7 @@ def _is_edge(value: object) -> bool:
     return False
 
 
-def require_int(name: str, value: object) -> None:
+def _require_int(name: str, value: object) -> None:
     """A count must be an int: a bool or a float would pass the range checks and act as one."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{name} must be an integer, got {value!r}")
@@ -813,7 +818,7 @@ def _summed_columns(source: pl.DataFrame) -> tuple[str, ...]:
     return (*_MEASURES, _WEIGHT) if _WEIGHT in source.columns else _MEASURES
 
 
-def roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
+def _roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
     """Sum the measures of ``source`` (finest grain or a subset of it) over the cut's cells.
 
     Also counts the rows of ``source`` in each cell: what a restriction to the cell keeps.
@@ -822,7 +827,7 @@ def roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
     return source.group_by(_keys(cut)).agg(sums, pl.len().alias(_GROUPS))
 
 
-def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl.DataFrame:
+def _restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl.DataFrame:
     """Keep the rows of ``source`` inside the cut's frequent ``cells`` (iceberg pruning).
 
     A finer cell can reach ``min_rows`` only inside a frequent cell of each of its sub-cuts, so
@@ -833,7 +838,7 @@ def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl
     return source.join(cells.select(on), on=on, how="semi", nulls_equal=True)
 
 
-def walk_cuts(
+def _walk_cuts(
     finest: pl.DataFrame, dims: Cut, depth: int, min_rows: int, tally: Tally | None = None
 ) -> dict[Node, pl.DataFrame]:
     """Format the frequent cells of every cut, keyed by the cut's dimension indices.
@@ -858,11 +863,11 @@ def walk_cuts(
         for j in extensions:
             node = (j, *parent)
             cut = tuple(dims[i] for i in node)
-            cells = roll_up(source, cut).filter(pl.col("rows") >= min_rows)
+            cells = _roll_up(source, cut).filter(pl.col("rows") >= min_rows)
             tally.count(len(node), cells.height)
             if cells.is_empty():
                 continue
-            parts[node] = format_cells(order_cells(cells, cut), cut, dims)
+            parts[node] = _format_cells(_order_cells(cells, cut), cut, dims)
             if len(node) == depth:
                 continue
             # A child adds i < j. Its sub-cuts other than this node all precede the node in
@@ -882,19 +887,19 @@ def walk_cuts(
                 # the rows it drops: make it only when that adds up to at least its cost.
                 dropped = source.height - cells[_GROUPS].sum()
                 if dropped * len(children) >= source.height:
-                    child_source = restrict_to_cells(child_source, cut, cells)
+                    child_source = _restrict_to_cells(child_source, cut, cells)
                 visit(child_source, node, children)
 
     visit(finest, (), range(len(dims)))
     return parts
 
 
-def order_cells(cells: pl.DataFrame, cut: Cut) -> pl.DataFrame:
+def _order_cells(cells: pl.DataFrame, cut: Cut) -> pl.DataFrame:
     """Sort a cut's cells by their values ascending, nulls last."""
     return cells.sort(_keys(cut), nulls_last=True)
 
 
-def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
+def _format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
     """Shape one cut's cells into the output schema."""
     schema = cells.schema  # built anew at each access
     return cells.select(
@@ -915,7 +920,7 @@ def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
     )
 
 
-def empty_cube(
+def _empty_cube(
     dims: Cut,
     numerator: pl.DataType | type[pl.DataType],
     denominator: pl.DataType | type[pl.DataType],

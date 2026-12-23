@@ -26,8 +26,7 @@ problems are solved:
    ```
 
    ```python
-   from child_mortality import cd_ceb_cube
-   from child_mortality.survey import DIMENSIONS
+   from child_mortality import DIMENSIONS, cd_ceb_cube
 
    cube = cd_ceb_cube("data/women.csv", "data/household.csv", dimensions=DIMENSIONS[:3])
    # any frame: ratio_cube(df, dims[:3], numerator, denominator)

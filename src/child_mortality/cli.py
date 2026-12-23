@@ -1,4 +1,8 @@
-"""Command line interface: ``child-mortality cd-ceb`` and ``child-mortality ratio-cube``."""
+"""Command line interface: ``child-mortality cd-ceb`` and ``child-mortality ratio-cube``.
+
+The public contract is the command line. Names outside ``child_mortality.__all__`` are internal
+and can change in any release; ``main`` is listed here because the console script calls it.
+"""
 
 import argparse
 import contextlib
@@ -37,6 +41,8 @@ from child_mortality.survey import (
     read_strings,
 )
 
+__all__ = ["main"]
+
 PROG = "child-mortality"
 EXIT_OK = 0
 EXIT_ERROR = 2
@@ -53,17 +59,17 @@ class _Parser(argparse.ArgumentParser):
     """Argument parser whose errors are one line, ``child-mortality: error: ...``."""
 
     def error(self, message: str) -> NoReturn:
-        raise SystemExit(fail(message))
+        raise SystemExit(_fail(message))
 
 
-def fail(message: str) -> int:
+def _fail(message: str) -> int:
     """Print a one-line error (the first line of ``message``) and return the error exit code."""
     lines = message.strip().splitlines()
     print(f"{PROG}: error: {lines[0] if lines else 'unknown error'}", file=sys.stderr)
     return EXIT_ERROR
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog=PROG, description="Ratio metrics for every dimensional cut of a table.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -206,7 +212,7 @@ def _bins(specs: Sequence[tuple[str, list[float]]] | None) -> dict[str, list[flo
     return bins
 
 
-def read_generic(
+def _read_generic(
     path: Path,
     numerator: str,
     denominator: str,
@@ -264,7 +270,7 @@ def _measure_type(frame: pl.LazyFrame, name: str, *, weighted: bool) -> type[pl.
     return pl.Int64
 
 
-def write_cube(cube: pl.DataFrame | Iterable[pl.DataFrame], output: Path | None) -> None:
+def _write_cube(cube: pl.DataFrame | Iterable[pl.DataFrame], output: Path | None) -> None:
     """Write the cube to ``output`` (by suffix), or as CSV to stdout.
 
     ``cube`` is a frame, or its blocks in order (at least one, for the header). Blocks are written
@@ -445,7 +451,7 @@ def _library_log(report: bool, verbose: bool) -> Iterator[None]:
         logger.removeHandler(handler)
 
 
-def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
+def _run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
     """The blocks of the cube asked for, or one empty block if it has none."""
     bins = _bins(args.bins)
     null_values = args.null_values or NA_VALUES
@@ -470,7 +476,7 @@ def run(args: argparse.Namespace) -> Iterator[pl.DataFrame]:
         # file.
         check_limits(args.dimensions, args.max_dims, args.min_rows, args.max_cuts, args.max_cells)
         check_bins(args.dimensions, bins)
-        frame = read_generic(
+        frame = _read_generic(
             args.input,
             args.numerator,
             args.denominator,
@@ -499,18 +505,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     0 ok, 2 bad arguments, files or data, 1 stdout closed early by the reader.
     """
-    args = build_parser().parse_args(argv)
+    args = _build_parser().parse_args(argv)
     output: Path | None = args.output
     if output is not None and output.suffix.lower() not in _WRITERS:
-        return fail(f"output must end in .csv or .parquet, got {output.name!r}")
+        return _fail(f"output must end in .csv or .parquet, got {output.name!r}")
     try:
         with _library_log(args.report, args.verbose):
-            write_cube(run(args), output)  # the cube is computed as it is written
+            _write_cube(_run(args), output)  # the cube is computed as it is written
     except BrokenPipeError:
         _detach_stdout()
         return EXIT_PIPE
     except ValueError, OSError, pl.exceptions.PolarsError:
         exc = sys.exception()
         assert exc is not None
-        return fail(str(exc).strip() or type(exc).__name__)
+        return _fail(str(exc).strip() or type(exc).__name__)
     return EXIT_OK

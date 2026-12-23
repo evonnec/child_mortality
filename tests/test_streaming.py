@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 from child_mortality import cd_ceb_cube, iter_cd_ceb_cube, iter_ratio_cube, ratio_cube
-from child_mortality.cli import main, write_cube
+from child_mortality.cli import _write_cube, main
 from conftest import DATA_DIR
 from mock_helpers import observe, skewed_table, wide_table, write_text
 
@@ -129,7 +129,7 @@ def test_small_blocks_are_gathered_and_the_header_written_once(
     count = 8192 if size != 5000 else 10_000  # 1024 fills the last write exactly
     stream = Recorder()
     stdout_over(monkeypatch, stream)
-    write_cube((rows(start, size) for start in range(0, count, size)), None)
+    _write_cube((rows(start, size) for start in range(0, count, size)), None)
     assert b"".join(stream.chunks).decode() == rows(0, count).write_csv()
     assert len(stream.chunks) == 2
 
@@ -139,7 +139,7 @@ def test_an_unbuffered_stdout_that_takes_part_of_a_write_gets_the_rest(
 ) -> None:
     stream = Recorder(limit=3)
     stdout_over(monkeypatch, stream)
-    write_cube(rows(0, 100), None)
+    _write_cube(rows(0, 100), None)
     assert b"".join(stream.chunks).decode() == rows(0, 100).write_csv()
 
 
@@ -147,7 +147,7 @@ def test_stdout_is_utf8_with_lf_whatever_its_text_mode(monkeypatch: pytest.Monke
     stream = Recorder()
     wrapper = stdout_over(monkeypatch, stream, encoding="ascii", newline="\r\n")
     wrapper.write("before\n")
-    write_cube(pl.DataFrame({"é": ["ü"]}), None)
+    _write_cube(pl.DataFrame({"é": ["ü"]}), None)
     assert b"".join(stream.chunks) == "before\r\né\nü\n".encode()
 
 
@@ -177,7 +177,7 @@ def test_a_reader_gone_at_any_stage_is_a_quiet_exit(
 def test_a_text_only_stdout_is_still_written(monkeypatch: pytest.MonkeyPatch) -> None:
     out = io.StringIO()
     monkeypatch.setattr(sys, "stdout", out)
-    write_cube(iter([rows(0, 5000), rows(5000, 1)]), None)
+    _write_cube(iter([rows(0, 5000), rows(5000, 1)]), None)
     assert out.getvalue() == rows(0, 5001).write_csv()
 
 
@@ -265,7 +265,7 @@ def test_a_failure_part_way_through_the_blocks_keeps_the_previous_file(
     # repeated: a Parquet file created after the clean-up showed up in about one run of ten
     for _ in range(50):
         with pytest.raises(error, match=r"^limit passed$"):
-            write_cube(blocks(), out)
+            _write_cube(blocks(), out)
     assert list(tmp_path.iterdir()) == [out]
     assert out.read_bytes() == b"previous"
 
@@ -289,7 +289,7 @@ def test_a_second_interrupt_in_the_clean_up_still_removes_the_file(
 
     monkeypatch.setattr(Path, "unlink", unlink)
     with pytest.raises(KeyboardInterrupt):
-        write_cube(blocks(), tmp_path / name)
+        _write_cube(blocks(), tmp_path / name)
     assert interrupts == []
     assert list(tmp_path.iterdir()) == []
 

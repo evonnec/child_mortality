@@ -13,14 +13,19 @@ The version lives in `pyproject.toml` (`project.version`) and follows
 
 - the command line (`child-mortality`: subcommands, flags, exit codes, error format), and
 - the output schema (column names, order, and types of the cube: `cut_size`, `cut`, one column
-  per dimension, `rows`, `numerator`, `denominator`, `ratio`; row ordering; null semantics), and
-- the documented Python API (`child_mortality.ratio_cube`, `child_mortality.cd_ceb_cube`,
-  and the `child_mortality.survey` and `child_mortality.cli` modules).
+  per dimension, `rows`, `weight_sum` (only with weights), `numerator`, `denominator`, `ratio`;
+  row ordering; null semantics), and
+- the Python API, which is exactly these names, imported from `child_mortality`:
+  `DIMENSIONS`, `__version__`, `cd_ceb_cube`, `iter_cd_ceb_cube`, `iter_ratio_cube`,
+  `load_households`, `load_women`, `ratio_cube`.
+
+Every other name, in the `cube`, `survey` and `cli` submodules too, is internal and can change in
+any release.
 
 Bumps:
 
 - MAJOR: breaking change to the output schema or row order, removed or renamed CLI flags or
-  subcommands, changed exit codes, removed or incompatible public functions, changed numeric
+  subcommands, changed exit codes, removed or incompatible public names, changed numeric
   results for the same input, or dropping a supported Python version.
 - MINOR: backwards-compatible features, such as new flags, new subcommands, new optional
   parameters, or new public functions.

@@ -13,7 +13,7 @@ from typing import Any
 import polars as pl
 import pytest
 
-from child_mortality.cli import main, read_generic
+from child_mortality.cli import _read_generic, main
 from child_mortality.cube import ratio_cube
 from child_mortality.survey import cd_ceb_cube, load_households, load_women
 from conftest import DATA_DIR, HOUSEHOLD_HEADER, WOMEN_HEADER, write_indexed_csv
@@ -173,7 +173,7 @@ def test_cli_token_of_dashes_and_the_two_empty_cells(
 
 def test_read_generic_null_values_argument(tmp_path: Path) -> None:
     path = write_text(tmp_path / "na.csv", REGION_CSV)
-    frame = read_generic(path, "refunds", "orders", null_values=[""]).collect()
+    frame = _read_generic(path, "refunds", "orders", null_values=[""]).collect()
     assert frame["region"].to_list() == ["NA", "NA", "EU", None]
 
 
@@ -196,17 +196,17 @@ def test_default_loader_reads_na_and_empty_as_null(tmp_path: Path) -> None:
 @pytest.mark.parametrize("empty", ["", '""'], ids=["unquoted", "quoted"])
 def test_an_empty_field_is_a_value_unless_it_is_a_token(tmp_path: Path, empty: str) -> None:
     path = write_text(tmp_path / "e.csv", f"region,orders,refunds\n{empty},10,1\nNA,10,2\n")
-    kept = read_generic(path, "refunds", "orders", null_values=["NA"]).collect()
+    kept = _read_generic(path, "refunds", "orders", null_values=["NA"]).collect()
     assert kept["region"].to_list() == ["", None]
-    nothing = read_generic(path, "refunds", "orders", null_values=[]).collect()
+    nothing = _read_generic(path, "refunds", "orders", null_values=[]).collect()
     assert nothing["region"].to_list() == ["", "NA"]
-    missing = read_generic(path, "refunds", "orders", null_values=[""]).collect()
+    missing = _read_generic(path, "refunds", "orders", null_values=[""]).collect()
     assert missing["region"].to_list() == [None, "NA"]
 
 
 def test_a_quoted_token_is_null_too(tmp_path: Path) -> None:
     path = write_text(tmp_path / "q.csv", 'region,orders,refunds\n"-",10,1\n')
-    frame = read_generic(path, "refunds", "orders", null_values=["-"]).collect()
+    frame = _read_generic(path, "refunds", "orders", null_values=["-"]).collect()
     assert frame["region"].to_list() == [None]
 
 
@@ -217,7 +217,7 @@ def test_a_token_is_compared_with_the_value_and_not_with_its_quoting(
     values = ['"', '""', '""""', 'say "NA"', 'say ""NA""', "a,b", "a\nb", " NA", "NA", "é"]
     rows = [(value, "10", "1") for value in values]
     path = write_text(tmp_path / "s.csv", csv_text(("^region$", "orders", "refunds"), rows))
-    frame = read_generic(path, "refunds", "orders", null_values=[token]).collect()
+    frame = _read_generic(path, "refunds", "orders", null_values=[token]).collect()
     assert frame["^region$"].to_list() == [None if v == token else v for v in values]
 
 
@@ -235,7 +235,7 @@ def test_a_measure_that_is_no_longer_null_is_a_conversion_error(
     rows = [("a", "10", "1"), ("b", "10", value), ("c", "10", "later")]
     path = write_text(tmp_path / "m.csv", csv_text(("region", "orders", "refunds"), rows))
     with pytest.raises(ValueError, match=f"'refunds' {found}.*first at row 2"):
-        read_generic(path, "refunds", "orders", null_values=tokens)
+        _read_generic(path, "refunds", "orders", null_values=tokens)
     flags = [argument for token in tokens for argument in ("--null-value", token)]
     assert main(region_argv(path, *flags)) == 2
     (line,) = capsys.readouterr().err.splitlines()
@@ -322,7 +322,7 @@ def test_a_token_of_digits_is_still_a_number_in_an_identifier(
 def test_null_values_must_be_a_sequence_of_strings(tmp_path: Path, bad: Any) -> None:
     path = write_text(tmp_path / "na.csv", REGION_CSV)
     with pytest.raises(ValueError, match="null_values must be a sequence of strings"):
-        read_generic(path, "refunds", "orders", null_values=bad)
+        _read_generic(path, "refunds", "orders", null_values=bad)
 
 
 def test_a_null_token_that_is_not_unicode_is_one_line_and_exit_2(

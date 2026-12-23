@@ -1,0 +1,40 @@
+"""The public contract: ``child_mortality.__all__``, as the modules and the documents state it."""
+
+import ast
+import re
+from pathlib import Path
+
+import child_mortality
+from child_mortality import cli, cube, survey
+from test_readme import code_blocks
+
+ROOT = Path(__file__).resolve().parent.parent
+RELEASING = (ROOT / "docs" / "RELEASING.md").read_text(encoding="utf-8")
+
+
+def test_the_modules_export_the_public_names() -> None:
+    exported = ["__version__", *cube.__all__, *survey.__all__]
+    assert sorted(exported) == sorted(child_mortality.__all__)
+    for module in (cube, survey):
+        for name in module.__all__:
+            assert getattr(child_mortality, name) is getattr(module, name)
+    assert cli.__all__ == ["main"]
+
+
+def test_releasing_lists_exactly_the_public_names() -> None:
+    listed = re.search(r"imported from `child_mortality`:\n(.*?)\.\n", RELEASING, flags=re.DOTALL)
+    assert listed is not None
+    assert sorted(re.findall(r"`(\w+)`", listed[1])) == sorted(child_mortality.__all__)
+
+
+def test_readme_snippets_import_only_public_names() -> None:
+    imports = [
+        node
+        for source in code_blocks("python")
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("child_mortality")
+    ]
+    assert imports
+    for node in imports:
+        assert node.module == "child_mortality"
+        assert {alias.name for alias in node.names} <= set(child_mortality.__all__)

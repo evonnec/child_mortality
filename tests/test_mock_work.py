@@ -39,7 +39,7 @@ from child_mortality.survey import (
     DENOMINATOR,
     DIMENSIONS,
     NUMERATOR,
-    join_women_households,
+    _join_women_households,
     load_households,
     load_women,
 )
@@ -74,7 +74,7 @@ def survey_runs() -> dict[int, SurveyRun]:
 
     The survey is joined in memory first, outside the observed block, so only the cube is measured.
     """
-    joined = join_women_households(
+    joined = _join_women_households(
         load_women(DATA_DIR / "women.csv"), load_households(DATA_DIR / "household.csv")
     ).collect()
     runs: dict[int, SurveyRun] = {}

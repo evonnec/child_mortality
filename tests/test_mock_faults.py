@@ -22,11 +22,11 @@ import polars as pl
 import pytest
 
 from child_mortality import cube
-from child_mortality.cli import main, read_generic
+from child_mortality.cli import _read_generic, main
 from child_mortality.cube import ratio_cube
 from child_mortality.survey import (
     _first_long_row,
-    join_women_households,
+    _join_women_households,
     load_households,
     load_women,
 )
@@ -178,7 +178,7 @@ def test_surplus_field_is_an_error_when_columns_are_not_requested(
     line = assert_clean_failure(capsys, main(argv))
     assert line == f"child-mortality: error: {long_row_error(path, before + 1)}"
     with pytest.raises(ValueError, match="more fields than the header") as caught:
-        read_generic(path, "num", "den")
+        _read_generic(path, "num", "den")
     assert str(caught.value) == long_row_error(path, before + 1)
 
 
@@ -218,7 +218,7 @@ def test_surplus_field_row_number(tmp_path: Path, content: bytes, row: int | Non
     path = tmp_path / "r.csv"
     path.write_bytes(content)
     with pytest.raises(ValueError, match="more fields than the header") as caught:
-        read_generic(path, "num", "den")
+        _read_generic(path, "num", "den")
     assert str(caught.value) == long_row_error(path, row)
 
 
@@ -230,7 +230,7 @@ def test_surplus_field_row_number_in_a_partly_read_file(tmp_path: Path) -> None:
         file.readline()
         device = Path(f"/dev/fd/{file.fileno()}")
         with pytest.raises(ValueError, match="more fields than the header") as caught:
-            read_generic(device, "num", "den")
+            _read_generic(device, "num", "den")
     assert str(caught.value) == long_row_error(device, 2)
 
 
@@ -246,7 +246,7 @@ def test_file_url_is_read(tmp_path: Path) -> None:
 
 def test_final_comma_before_an_empty_last_column_is_not_a_surplus_field(tmp_path: Path) -> None:
     path = write_text(tmp_path / "end.csv", "a,b,num,den\nx,p,1,2\nx,p,1,")
-    assert read_generic(path, "num", "den").collect()["den"].to_list() == [2.0, None]
+    assert _read_generic(path, "num", "den").collect()["den"].to_list() == [2.0, None]
 
 
 def test_compressed_data_ending_in_a_comma_byte_is_read(tmp_path: Path) -> None:
@@ -256,7 +256,7 @@ def test_compressed_data_ending_in_a_comma_byte_is_read(tmp_path: Path) -> None:
     files = (zstd.compress(text, options=checksum) for text in texts)
     path = tmp_path / "z.csv"
     path.write_bytes(next(data for data in files if data.endswith(b",")))
-    assert read_generic(path, "num", "den").collect()["den"].to_list() == [2.0]
+    assert _read_generic(path, "num", "den").collect()["den"].to_list() == [2.0]
 
 
 def test_row_search_finds_nothing_in_a_well_formed_file(tmp_path: Path) -> None:
@@ -293,7 +293,7 @@ def test_surplus_field_in_a_survey_file_is_an_error(
 def test_other_parse_errors_are_not_reported_as_long_rows(tmp_path: Path) -> None:
     path = write_text(tmp_path / "q.csv", 'a,b,num,den\nx,"p"q,1,2\n')
     with pytest.raises(pl.exceptions.ComputeError, match="could not parse"):
-        read_generic(path, "num", "den")
+        _read_generic(path, "num", "den")
 
 
 # --- file names with glob characters ------------------------------------------------------------
@@ -399,7 +399,7 @@ def test_mismatched_join_key_dtypes_do_not_silently_match() -> None:
     )
     houses = pl.LazyFrame({"Cluster number": ["1"], "Household number": ["1"], "x": ["u"]})
     with pytest.raises((ValueError, pl.exceptions.PolarsError)):
-        join_women_households(women, houses).collect()
+        _join_women_households(women, houses).collect()
 
 
 def test_survey_loaders_agree_on_key_dtype(tmp_path: Path) -> None:
@@ -626,7 +626,7 @@ def test_stdout_csv_is_streamed_and_byte_identical(
     today's CSV exactly (no CRLF translation).
     """
     path, dims = many_cuts_csv(tmp_path)
-    expected = ratio_cube(read_generic(path, "num", "den"), dims, "num", "den", max_dims=2)
+    expected = ratio_cube(_read_generic(path, "num", "den"), dims, "num", "den", max_dims=2)
     expected_bytes = expected.write_csv().encode()
     argv = ["ratio-cube", str(path), *[a for d in dims for a in ("-d", d)]]
     argv += ["--numerator", "num", "--denominator", "den", "--max-dims", "2"]

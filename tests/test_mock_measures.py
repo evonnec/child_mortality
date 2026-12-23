@@ -19,8 +19,8 @@ from child_mortality.cli import main
 from child_mortality.cube import ratio_cube
 from child_mortality.survey import (
     NUMERATOR,
+    _join_women_households,
     cd_ceb_cube,
-    join_women_households,
     load_households,
     load_women,
 )
@@ -168,7 +168,7 @@ def test_cli_zero_reproduces_todays_output(
 
 def test_children_died_is_null_if_one_death_count_is_null(tmp_path: Path) -> None:
     women, households = survey_files(tmp_path, CASE_B)
-    joined = join_women_households(load_women(women), load_households(households)).collect()
+    joined = _join_women_households(load_women(women), load_households(households)).collect()
     assert joined.sort("Cluster number")[NUMERATOR].to_list() == [None, 2]
 
 

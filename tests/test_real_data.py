@@ -13,8 +13,8 @@ from child_mortality.survey import (
     DIMENSIONS,
     JOIN_KEYS,
     NUMERATOR,
+    _join_women_households,
     cd_ceb_cube,
-    join_women_households,
     load_households,
     load_women,
 )
@@ -43,7 +43,7 @@ def count(value: str) -> int:
 
 @pytest.fixture(scope="module")
 def joined() -> pl.DataFrame:
-    return join_women_households(load_women(WOMEN), load_households(HOUSEHOLDS)).collect()
+    return _join_women_households(load_women(WOMEN), load_households(HOUSEHOLDS)).collect()
 
 
 @pytest.fixture(scope="module")

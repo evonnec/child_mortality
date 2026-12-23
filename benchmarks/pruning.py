@@ -32,7 +32,7 @@ from child_mortality.survey import (
     DENOMINATOR,
     DIMENSIONS,
     NUMERATOR,
-    join_women_households,
+    _join_women_households,
     load_households,
     load_women,
 )
@@ -49,7 +49,7 @@ def peak_rss_mb() -> float:
 
 
 def survey_frame() -> pl.DataFrame:
-    return join_women_households(
+    return _join_women_households(
         load_women(DATA / "women.csv"), load_households(DATA / "household.csv")
     ).collect()
 
