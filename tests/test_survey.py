@@ -16,6 +16,7 @@ from child_mortality.survey import (
     join_women_households,
     load_households,
     load_women,
+    read_strings,
 )
 from conftest import HOUSEHOLD_HEADER, WOMEN_HEADER, write_csv, write_indexed_csv
 
@@ -160,7 +161,8 @@ def test_drop_and_zero_count_every_woman_with_an_unknown_count(
     assert cube.rows() == expected
     # (NA, NA, NA) and (4, NA, 1): a null death count alone also counts
     assert [r.getMessage() for r in caplog.records] == [
-        f"null_measures={policy!r}: 2 rows have a null measure"
+        f"null_measures={policy!r}: 2 rows have a null measure",
+        "1 woman has no matching household (first at row 4); their household values are missing",
     ]
 
 
@@ -237,3 +239,54 @@ def test_cd_ceb_cube_default_dimensions_when_all_present(tmp_path: Path) -> None
     cube = cd_ceb_cube(women, households, max_dims=1)
     assert cube["cut"].to_list() == list(DIMENSIONS)
     assert set(cube["ratio"].to_list()) == {1 / 3}
+
+
+@pytest.mark.parametrize(
+    ("text", "repeated"),
+    [
+        pytest.param("a,b,a\n1,2,3\n", "'a'", id="plain"),
+        pytest.param("a,a\n", "'a'", id="header-only"),
+        pytest.param('\ufeff"a,b",n,"a,b"\n1,2,3\n', "'a,b'", id="bom-and-quoted"),
+        pytest.param('a,"a"\n1,2\n', "'a'", id="quoted-and-bare"),
+        pytest.param("\n\r\na,a\n1,2\n", "'a'", id="blank-lines-first"),
+        pytest.param(",n,\n1,2,3\n", "''", id="unnamed"),
+        pytest.param('"",n,\n1,2,3\n', "''", id="quoted-empty-and-empty"),
+        pytest.param("a,a,b,b\n1,2,3,4\n", "'a', 'b'", id="two-names"),
+        pytest.param("a,a_duplicated_0,a\n1,2,3\n", "'a'", id="clashes-with-the-renaming"),
+    ],
+)
+def test_a_repeated_header_is_named(tmp_path: Path, text: str, repeated: str) -> None:
+    path = tmp_path / "dup.csv"
+    path.write_bytes(text.encode())
+    with pytest.raises(ValueError, match=f"repeats the column name {repeated}$") as error:
+        read_strings(path)
+    assert len(str(error.value).splitlines()) == 1
+
+
+def test_a_repeated_header_is_read_from_the_named_file(tmp_path: Path) -> None:
+    """The name is not a pattern for the second read either (it would match data1.csv)."""
+    (tmp_path / "data1.csv").write_text("b,b\n1,2\n", encoding="utf-8")
+    path = tmp_path / "data[1].csv"
+    path.write_text("a,a\n1,2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"repeats the column name 'a'$"):
+        read_strings(path)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [("a", "a_duplicated_0"), ("x_duplicated_0", "n"), ("x_duplicated_0",), ("", "a", "A")],
+    ids=["beside-its-base", "alone", "one-column", "case-differs"],
+)
+def test_a_column_that_looks_renamed_is_not_a_repeat(
+    tmp_path: Path, header: tuple[str, ...]
+) -> None:
+    path = write_csv(tmp_path / "f.csv", header, [["1"] * len(header)])
+    assert read_strings(path).collect_schema().names() == list(header)
+
+
+def test_a_repeated_header_in_the_household_file_is_named(tmp_path: Path) -> None:
+    path = write_indexed_csv(
+        tmp_path / "h.csv", [*JOIN_KEYS, "Has radio", "Has radio"], [("1", "1", "Yes", "No")]
+    )
+    with pytest.raises(ValueError, match="repeats the column name 'Has radio'"):
+        load_households(path)

@@ -15,7 +15,7 @@ from typing import NoReturn, get_args
 lazy import polars as pl
 
 from child_mortality import __version__
-from child_mortality.cube import NullMeasures, ratio_cube
+from child_mortality.cube import NullMeasures, OnInvalid, column, ratio_cube
 from child_mortality.survey import (
     DIMENSIONS,
     cd_ceb_cube,
@@ -61,6 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIM",
         help="dimension column; repeatable (default: the nine survey dimensions)",
     )
+    cd_ceb.add_argument(
+        "--require-match",
+        action="store_true",
+        help="fail if a woman's household is not in the household file (default: warn)",
+    )
     _add_cube_options(cd_ceb)
 
     generic = commands.add_parser("ratio-cube", help="sum(numerator) / sum(denominator) of a CSV")
@@ -97,6 +102,16 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
         "(default: %(default)s)",
     )
     parser.add_argument(
+        "--on-invalid",
+        choices=get_args(OnInvalid.__value__),
+        default="error",
+        help="NaN or infinite measure (cd-ceb: also a negative count, or more died than born): "
+        "fail, drop the row or keep it and warn (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--report", action="store_true", help="print a data-quality summary to stderr"
+    )
+    parser.add_argument(
         "-o", "--output", type=Path, help="write .csv or .parquet (default: CSV on stdout)"
     )
 
@@ -104,7 +119,8 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
 def read_generic(path: Path, numerator: str, denominator: str) -> pl.LazyFrame:
     """Read a CSV as String columns, except the two measures (Float64); NA and empty are null."""
     frame = read_strings(path)
-    return frame.with_columns(pl.col(numerator, denominator).cast(pl.Float64))
+    measures = dict.fromkeys((numerator, denominator))  # the same column may be named twice
+    return frame.with_columns(column(m).cast(pl.Float64) for m in measures)
 
 
 def write_cube(cube: pl.DataFrame, output: Path | None) -> None:
@@ -157,21 +173,26 @@ def _detach_stdout() -> None:
 
 
 class _StderrHandler(logging.Handler):
-    """Print library warnings (such as the null-row count) as ``child-mortality: warning: ...``."""
+    """Print library records as ``child-mortality: warning: ...`` (or ``report: ...`` if INFO)."""
 
     def emit(self, record: logging.LogRecord) -> None:
-        print(f"{PROG}: warning: {record.getMessage()}", file=sys.stderr)
+        label = "warning" if record.levelno >= logging.WARNING else "report"
+        print(f"{PROG}: {label}: {record.getMessage()}", file=sys.stderr)
 
 
 @contextlib.contextmanager
-def _library_warnings() -> Iterator[None]:
-    """Route the library's log records to stderr for the duration of the block."""
+def _library_log(report: bool) -> Iterator[None]:
+    """Route the library's warnings, and with ``report`` its INFO records, to stderr."""
     logger = logging.getLogger("child_mortality")
-    handler = _StderrHandler()
+    handler = _StderrHandler(logging.INFO if report else logging.WARNING)
+    level = logger.level
     logger.addHandler(handler)
+    if report:
+        logger.setLevel(logging.INFO)
     try:
         yield
     finally:
+        logger.setLevel(level)
         logger.removeHandler(handler)
 
 
@@ -184,6 +205,8 @@ def run(args: argparse.Namespace) -> pl.DataFrame:
             max_dims=args.max_dims,
             min_rows=args.min_rows,
             null_measures=args.null_measures,
+            on_invalid=args.on_invalid,
+            require_match=args.require_match,
         )
     data = read_generic(args.input, args.numerator, args.denominator)
     return ratio_cube(
@@ -194,6 +217,7 @@ def run(args: argparse.Namespace) -> pl.DataFrame:
         max_dims=args.max_dims,
         min_rows=args.min_rows,
         null_measures=args.null_measures,
+        on_invalid=args.on_invalid,
     )
 
 
@@ -207,7 +231,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if output is not None and output.suffix.lower() not in _WRITERS:
         return fail(f"output must end in .csv or .parquet, got {output.name!r}")
     try:
-        with _library_warnings():
+        with _library_log(args.report):
             cube = run(args)
         write_cube(cube, output)
     except BrokenPipeError:

@@ -32,8 +32,12 @@ def generic_csv(tmp_path: Path) -> Path:
     return write_csv(tmp_path / "in.csv", ("a", "b", "num", "den"), rows)
 
 
-# The women_csv fixture has two women with an unknown count.
-ZERO_WARNING = "child-mortality: warning: null_measures='zero': 2 rows have a null measure\n"
+# The women_csv fixture has two women with an unknown count and one with no household.
+ZERO_WARNING = (
+    "child-mortality: warning: null_measures='zero': 2 rows have a null measure\n"
+    "child-mortality: warning: 1 woman has no matching household (first at row 4);"
+    " their household values are missing\n"
+)
 
 
 def run_ok(capsys: pytest.CaptureFixture[str], *argv: str, err: str = "") -> str:
@@ -136,6 +140,8 @@ def test_cd_ceb_defaults_to_survey_dimensions(monkeypatch: pytest.MonkeyPatch) -
         "max_dims": None,
         "min_rows": 1,
         "null_measures": "error",
+        "on_invalid": "error",
+        "require_match": False,
     }
 
 
@@ -675,3 +681,20 @@ def test_version_falls_back_when_not_installed(monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.undo()
         importlib.reload(child_mortality)
     assert child_mortality.__version__ == importlib.metadata.version("child-mortality")
+
+
+@pytest.mark.parametrize("name", ["^a.*$", "*"])
+def test_column_names_shaped_like_patterns_are_literal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    path = tmp_path / "regex.csv"
+    path.write_text(f"{name},ab,n,d\nx,1,1,2\ny,2,2,3\n", encoding="utf-8")
+    argv = ["ratio-cube", str(path), "-d", name, "--numerator", "n", "--denominator", "d"]
+    assert main(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"cut_size,cut,{name},rows,numerator,denominator,ratio"
+    assert [line.split(",")[2] for line in lines[1:]] == ["x", "y"]
+    as_measure = ["ratio-cube", str(path), "-d", "ab", "--numerator", name, "--denominator", name]
+    path.write_text(f"{name},ab\n1,u\n3,u\n", encoding="utf-8")
+    assert main(as_measure) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "1,ab,u,2,4.0,4.0,1.0"

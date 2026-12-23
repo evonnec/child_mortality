@@ -3,13 +3,27 @@
 import contextlib
 import csv
 import errno
+import itertools
+import logging
 import os
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
 lazy import polars as pl
 
-from child_mortality.cube import NullMeasures, apply_null_policy, ratio_cube
+from child_mortality.cube import (
+    Check,
+    Counts,
+    NullMeasures,
+    OnInvalid,
+    apply_policies,
+    build_cube,
+    finest_grain,
+    finite_check,
+    log_row_report,
+    validate_inputs,
+)
 
 type StrPath = str | os.PathLike[str]
 
@@ -28,6 +42,10 @@ DIMENSIONS: tuple[str, ...] = (
     "Age of head of household",
 )
 NA_VALUES: tuple[str, ...] = ("NA", "")
+# Identifies a woman in DHS files; only used to report repeats.
+WOMAN_ID = "caseid"
+
+logger = logging.getLogger(__name__)
 
 _DEATH_COLUMNS = ("Sons who have died", "Daughters who have died")
 _WOMEN_COUNTS = (DENOMINATOR, *_DEATH_COLUMNS)
@@ -40,7 +58,7 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
     check for surplus fields, and the shifted values would be summed.
 
     Raises:
-        ValueError: if a row has more fields than the header.
+        ValueError: if a row has more fields than the header, or the header repeats a name.
         IsADirectoryError: if ``path`` is a directory.
     """
     # Expand "~" exactly as polars does, so that the checks here look at the file polars reads.
@@ -50,6 +68,8 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
     try:
         frame = _parse(name)
         _check_last_field(name)
+    except pl.exceptions.DuplicateError as exc:  # polars' renaming clashed with a header name
+        raise ValueError(_repeated_header(name) or str(exc)) from exc
     except pl.exceptions.ComputeError as exc:
         if "found more fields than defined" not in str(exc):
             raise
@@ -58,6 +78,10 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
         raise ValueError(
             f"{name}: {subject} has more fields than the header (perhaps an unquoted comma)"
         ) from exc
+    # polars renames a repeated name to "x_duplicated_0"; only then is the header worth rereading
+    renamed = any("_duplicated_" in column for column in frame.columns)
+    if renamed and (problem := _repeated_header(name)):
+        raise ValueError(problem)
     return frame.lazy()
 
 
@@ -84,6 +108,31 @@ def _check_last_field(name: str) -> None:
             _parse(file.read() + b"\n")
 
 
+def _repeated_header(name: str) -> str | None:
+    """The message if the header row as written repeats a name, the empty name included.
+
+    polars reads the header as data here, so quoting, a BOM and compression are handled as in the
+    load itself, and a column really called "x_duplicated_0" is not mistaken for a repeat.
+    """
+    rows = (
+        pl.read_csv(
+            name,
+            has_header=False,
+            n_rows=1,
+            skip_lines=skip,
+            infer_schema=False,
+            truncate_ragged_lines=True,  # a long data row is reported by the load, not here
+            glob=False,
+        ).row(0)
+        for skip in itertools.count()
+    )
+    header = next(row for row in rows if row != (None,))  # blank lines can precede it
+    repeated = [column for column, count in Counter(c or "" for c in header).items() if count > 1]
+    if not repeated:
+        return None
+    return f"{name}: the header repeats the column name {', '.join(map(repr, repeated))}"
+
+
 def _first_long_row(name: str) -> int | None:
     """The 1-based data row of the first row longer than the header, or None if unsure.
 
@@ -106,20 +155,34 @@ def _first_long_row(name: str) -> int | None:
     return None
 
 
-def _scan(path: StrPath, counts: Sequence[str]) -> pl.LazyFrame:
-    """Read a survey CSV: String columns, ``counts`` as Int64, index column dropped."""
-    frame = read_strings(path).select(pl.exclude(""))  # unnamed leading pandas index
-    return frame.with_columns(pl.col(counts).cast(pl.Int64))
+def _scan(path: StrPath) -> pl.LazyFrame:
+    """Read a survey CSV as String columns, without its unnamed leading pandas index."""
+    return read_strings(path).select(pl.exclude(""))
 
 
 def load_women(path: StrPath) -> pl.LazyFrame:
-    """Read the women's file; the three count columns are Int64, the rest String."""
-    return _scan(path, _WOMEN_COUNTS)
+    """Read the women's file; the three count columns are Int64, the rest String.
+
+    A count column with a NaN or infinite value is Float64, because Int64 cannot hold one and
+    ``on_invalid`` decides what it means. Any other value that is not a whole number is an error.
+    """
+    frame = _scan(path)
+    counts = []
+    for name in _WOMEN_COUNTS:
+        text = pl.col(name)
+        number = text.cast(pl.Float64, strict=False)
+        ordinary = number.is_finite().fill_null(True)  # null: missing, or text that is no number
+        # both casts to Int64 fail on "1.5" and "abc"
+        if frame.select(ordinary.all()).collect().item():
+            counts.append(text.cast(pl.Int64))
+        else:
+            counts.append(pl.coalesce(pl.when(ordinary).then(text).cast(pl.Int64), number))
+    return frame.with_columns(counts)
 
 
 def load_households(path: StrPath) -> pl.LazyFrame:
     """Read the household file; every column is String."""
-    return _scan(path, ())
+    return _scan(path)
 
 
 def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.LazyFrame:
@@ -139,6 +202,72 @@ def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.L
     return joined.with_columns((pl.col(sons) + pl.col(daughters)).alias(NUMERATOR))
 
 
+def _count_checks() -> list[Check]:
+    """No count is NaN, infinite or negative, and no more children died than were born.
+
+    An unknown count (null or NaN) is left out of the comparison, so the known ones can still be
+    too many and the answer does not depend on what ``null_measures`` later makes of a null.
+    """
+    born = pl.col(DENOMINATOR)
+    sons, daughters = (pl.col(name).fill_nan(None).fill_null(0) for name in _DEATH_COLUMNS)
+    finite = [finite_check(name) for name in _WOMEN_COUNTS]
+    negative = [(f"column {name!r} is negative", pl.col(name) < 0) for name in _WOMEN_COUNTS]
+    # not sons + daughters, which could overflow; a negative birth count is reported as that only
+    too_many = (born >= 0) & (sons > born - daughters)
+    rule = " + ".join(map(repr, _DEATH_COLUMNS)) + f" is more than {DENOMINATOR!r}"
+    return [*finite, *negative, (rule, too_many)]
+
+
+def _check_matches(women: pl.LazyFrame, households: pl.LazyFrame, require_match: bool) -> int:
+    """Count the women whose household is not in the household file; warn or raise if any.
+
+    Raises:
+        ValueError: if there are any and ``require_match``.
+    """
+    count, first = (
+        women.select(JOIN_KEYS)
+        .with_row_index("row", offset=1)
+        .join(households.select(JOIN_KEYS), on=list(JOIN_KEYS), how="anti")
+        .select(pl.len(), pl.col("row").min())
+        .collect()
+        .row(0)
+    )
+    if not count:
+        return 0
+    subject = "1 woman has" if count == 1 else f"{count:,} women have"
+    message = f"{subject} no matching household (first at row {first})"
+    if require_match:
+        raise ValueError(
+            f"{message}; check {' and '.join(map(repr, JOIN_KEYS))} in both files, or unset"
+            " require_match (CLI: --require-match) to keep them with missing household values"
+        )
+    logger.warning("%s; their household values are missing", message)
+    return int(count)
+
+
+def _log_report(
+    women: pl.LazyFrame,
+    households: pl.LazyFrame,
+    unmatched: int,
+    counts: Counts,
+    finest: pl.DataFrame,
+    dims: tuple[str, ...],
+) -> None:
+    """Log the data-quality summary at INFO; ``women`` are all of them, before any is dropped."""
+    joined = women.join(households.select(JOIN_KEYS), on=list(JOIN_KEYS), how="left")
+    logger.info("women rows: %s", f"{counts.rows:,}")
+    logger.info("household rows: %s", f"{households.select(pl.len()).collect().item():,}")
+    logger.info("joined rows: %s", f"{joined.select(pl.len()).collect().item():,}")
+    logger.info("unmatched women: %s", f"{unmatched:,}")
+    if WOMAN_ID in women.collect_schema():
+        known = pl.col(WOMAN_ID).drop_nulls()
+        repeats = women.select(known.len() - known.n_unique()).collect().item()
+        logger.info("duplicate women ids: %s", f"{repeats:,}")
+    else:
+        logger.info("duplicate women ids: not checked (no %r column)", WOMAN_ID)
+    log_row_report(logger, counts, finest, dims)
+
+
 def cd_ceb_cube(
     women_path: StrPath,
     households_path: StrPath,
@@ -147,6 +276,8 @@ def cd_ceb_cube(
     max_dims: int | None = None,
     min_rows: int = 1,
     null_measures: NullMeasures = "error",
+    on_invalid: OnInvalid = "error",
+    require_match: bool = False,
 ) -> pl.DataFrame:
     """Children died / children ever born for every cut of the survey dimensions.
 
@@ -154,15 +285,29 @@ def cd_ceb_cube(
     three count columns of the women's file before the join, so an error names the column as it
     appears in that file and its row there, ``"drop"`` and ``"zero"`` log every woman with an
     unknown count, and under ``"zero"`` each unknown count is 0 on its own.
+
+    ``on_invalid`` says what a NaN, infinite or negative count, or more children died than born,
+    means; it is applied with ``null_measures``, to the same file. ``"error"`` (default) raises,
+    ``"drop"`` leaves the woman out, ``"warn"`` keeps her values as they are.
+
+    Women without a matching household keep missing household values and are logged at WARNING;
+    with ``require_match`` they are an error. A data-quality summary is logged at INFO.
+
+    Raises:
+        ValueError: if the arguments or the files are invalid.
     """
-    women = apply_null_policy(load_women(women_path), _WOMEN_COUNTS, null_measures)
-    joined = join_women_households(women, load_households(households_path))
-    return ratio_cube(
-        joined,
-        dimensions,
-        NUMERATOR,
-        DENOMINATOR,
-        max_dims=max_dims,
-        min_rows=min_rows,
-        null_measures=null_measures,
+    everyone = load_women(women_path)
+    households = load_households(households_path)
+    women, counts = apply_policies(
+        everyone, _WOMEN_COUNTS, null_measures, on_invalid, _count_checks()
     )
+    joined = join_women_households(women, households)
+    depth = validate_inputs(
+        joined.collect_schema(), dimensions, NUMERATOR, DENOMINATOR, max_dims, min_rows
+    )
+    unmatched = _check_matches(everyone, households, require_match)
+    dims = tuple(dimensions)
+    finest = finest_grain(joined, dims, NUMERATOR, DENOMINATOR)
+    if logger.isEnabledFor(logging.INFO):
+        _log_report(everyone, households, unmatched, counts, finest, dims)
+    return build_cube(finest, dims, depth, min_rows)
