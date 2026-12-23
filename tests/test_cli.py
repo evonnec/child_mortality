@@ -341,7 +341,7 @@ def test_an_unwritable_directory_is_reported_with_the_output_path(
     open_path = Path.open
 
     def deny_csv(self: Path, *args: Any, **kwargs: Any) -> Any:
-        if self.suffix == ".tmp":
+        if self.suffixes[-3::2] == [".csv", ".tmp"]:  # the Parquet file is denied by polars below
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(self))
         return open_path(self, *args, **kwargs)
 
@@ -356,6 +356,7 @@ def test_an_unwritable_directory_is_reported_with_the_output_path(
     )  # fmt: skip
     assert code == 2
     assert_names_only_the_output(capsys, str(target), errno.EACCES)
+    assert list(tmp_path.iterdir()) == [generic_csv]
 
 
 @pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
