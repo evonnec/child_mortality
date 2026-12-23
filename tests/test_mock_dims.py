@@ -232,8 +232,8 @@ def test_a_measure_that_is_no_longer_null_is_a_conversion_error(
     tokens: list[str],
     found: str,
 ) -> None:
-    text = csv_text(("region", "orders", "refunds"), [("a", "10", "1"), ("b", "10", value)])
-    path = write_text(tmp_path / "m.csv", text)
+    rows = [("a", "10", "1"), ("b", "10", value), ("c", "10", "later")]
+    path = write_text(tmp_path / "m.csv", csv_text(("region", "orders", "refunds"), rows))
     with pytest.raises(ValueError, match=f"'refunds' {found}.*first at row 2"):
         read_generic(path, "refunds", "orders", null_values=tokens)
     flags = [argument for token in tokens for argument in ("--null-value", token)]
@@ -264,9 +264,12 @@ def test_cd_ceb_reads_both_files_with_the_same_tokens(
 ) -> None:
     women, houses = survey_pair(tmp_path, [("1", "1", "NA", "2", "1", "0", "a")])
     place = "Type of place of residence"
+    cells = pl.col("cut") == f"{AGE}|{place}"
+    cube = cd_ceb_cube(women, houses, dimensions=[AGE, place], null_values=[""])
+    assert cube.filter(cells).select(AGE, place).rows() == [("NA", "NA")]
     # a generator is read once, and still serves both files
-    cube = cd_ceb_cube(women, houses, dimensions=[AGE, place], null_values=iter([""]))  # type: ignore[arg-type]
-    assert cube.filter(cut=f"{AGE}|{place}").select(AGE, place).rows() == [("NA", "NA")]
+    cube = cd_ceb_cube(women, houses, dimensions=[AGE, place], null_values=iter(["NA"]))  # type: ignore[arg-type]
+    assert cube.filter(cells).select(AGE, place).rows() == [(None, None)]
     argv = ["cd-ceb", "--women", str(women), "--households", str(houses), "-d", place, "--report"]
     assert main([*argv, "--null-value", ""]) == 0
     out, err = capsys.readouterr()
