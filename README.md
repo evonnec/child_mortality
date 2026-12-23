@@ -109,7 +109,7 @@ CLI summary (`child-mortality --help` for all flags):
 | `--require-match` | `cd-ceb` only: fail if a woman's household is not in the household file. Without it such women are kept, with missing household values, and a warning gives their number. |
 | `--report` | Print a data-quality summary to stderr: rows read, nulls per dimension in the rows left, invalid rows, and rows dropped by each policy and in all; for `cd-ceb` also rows per file, rows after the join (before any is dropped), unmatched women and duplicate women ids. |
 | `-v/--verbose` | Print the progress to stderr: a line every few seconds during a long run and, at the end, one for each cut size (cuts examined, cuts kept, cells) and a total with the time since the data was read, which includes writing the output done meanwhile. A cut is examined when it is rolled up and kept when it has a cell. |
-| `-o/--output` | `.csv` or `.parquet` by suffix; omitted: CSV on stdout (UTF-8 with LF line endings on every platform). An existing file is replaced; the new file is written under a temporary name and moved into place, so a failed write leaves the old file intact. |
+| `-o/--output` | `.csv` or `.parquet` by suffix; omitted: CSV on stdout (UTF-8 with LF line endings on every platform). An existing file is replaced; the new file is written under a temporary name and moved into place, so a failed or interrupted write leaves the old file intact. |
 
 Errors (bad arguments, missing files, invalid data) print one line, `child-mortality: error: ...`,
 to stderr and exit with code 2. If the reader of stdout closes early (`... | head`), the CLI exits
@@ -117,15 +117,17 @@ quietly with code 1. `python -m child_mortality` is equivalent to the console sc
 
 The cube is written as it is computed, a few thousand rows at a time. So a run that fails part way
 (`--max-cells` with `--min-rows 1`, or running out of memory or disk) may already have written part
-of the CSV to stdout: check the exit code, which is 2. A file given with `-o` never appears in part.
+of the CSV to stdout: use it only if the exit code is 0. A file given with `-o` never appears in
+part.
 
 Peak memory of the whole CLI process for the nine-dimension survey cube (1,546,271 rows, 313 MB
-of CSV; about 330 MB as one DataFrame), macOS, polars 2.1.0, median of five runs:
+of CSV; about 330 MB as one DataFrame), macOS, polars 2.1.0, median of nine runs to the nearest
+5 MB (single runs differ by up to 10 MB, with `--min-rows 2` by 30 MB):
 
 | `--min-rows` | stdout | `-o .csv` | `-o .parquet` |
 | --- | ---: | ---: | ---: |
-| 1 (default) | 197 MB | 188 MB | 262 MB |
-| 2 | 243 MB | 236 MB | 279 MB |
+| 1 (default) | 200 MB | 195 MB | 265 MB |
+| 2 | 240 MB | 240 MB | 275 MB |
 | 30 | 145 MB | 145 MB | 150 MB |
 
 About 110 MB of each is what the process needs to read and aggregate the data before the cube.
@@ -274,8 +276,9 @@ one roll-up of its parent's restricted source plus at most one semi-join, only c
 sub-cut is frequent are rolled up (plus one cheap lookup per dimension for each frequent cut), and
 memory is the finest-grain table, at most `max_dims` restricted copies of it, and the output.
 With `min_rows == 1` the output counts only if it is collected (`ratio_cube`), not when it is taken
-block by block. On 50
-dimensions of which 10 are binary and 40 have 5,000 values, 80,000 rows and `min_rows=100`
+block by block.
+
+On 50 dimensions of which 10 are binary and 40 have 5,000 values, 80,000 rows and `min_rows=100`
 (1,022 frequent cuts, every subset of the binary dimensions up to 9 of them; 58,024 cells) it
 takes about 2 s and 0.4 GB. `benchmarks/pruning.py` reproduces these numbers
 (`uv run python benchmarks/pruning.py`; not part of the test run).
@@ -298,14 +301,15 @@ Overall CD/CEB over all 8,348 women: 4,778 / 23,666 = **0.2019**. Older mothers 
 CD/CEB because their children have had longer exposure to risk.
 
 Cost of the full nine-dimension cube (511 cuts), measured in-process with `cd_ceb_cube` (CSV
-reading, join and cube; excludes writing output), polars on a laptop, three runs each:
+reading, join and cube; excludes writing output), polars on a laptop, three runs each
+(five for the memory; here and above, 1 MB is 10^6 bytes):
 
 | Run | Output rows | Time | Peak RSS |
 | --- | ---: | ---: | ---: |
-| all 9 dims, `min_rows=1` | 1,546,271 | 0.6 s | about 375 MB |
-| all 9 dims, `--min-rows 2` | 568,579 | 0.5 s | about 205 MB |
-| all 9 dims, `--min-rows 30` | 11,706 | 0.25 s | about 130 MB |
-| all 9 dims, `--min-rows 100` | 2,447 | 0.17 s | about 125 MB |
+| all 9 dims, `min_rows=1` | 1,546,271 | 0.6 s | about 400 MB |
+| all 9 dims, `--min-rows 2` | 568,579 | 0.5 s | about 225 MB |
+| all 9 dims, `--min-rows 30` | 11,706 | 0.25 s | about 140 MB |
+| all 9 dims, `--min-rows 100` | 2,447 | 0.17 s | about 135 MB |
 
 Compared with computing the whole cube and filtering (0.55 s, about 690 MB for the cube step
 alone), the thresholded run is about 1.2x faster at `--min-rows 2` and about 1.6x, 3x and 5x
