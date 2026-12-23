@@ -708,6 +708,8 @@ def _edge_text(edge: float) -> str:
 
 def _text(name: str, dtype: pl.DataType) -> pl.Expr:
     """The column ``name`` as the output writes it."""
+    if dtype == pl.String:
+        return column(name)
     if dtype == pl.Time:  # a cast drops the fraction of a second, so two cells would look alike
         return column(name).dt.to_string("%H:%M:%S%.f")
     return column(name).cast(pl.String)
@@ -822,11 +824,12 @@ def order_cells(cells: pl.DataFrame, cut: Cut) -> pl.DataFrame:
 
 def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
     """Shape one cut's cells into the output schema."""
+    schema = cells.schema  # built anew at each access
     return cells.select(
         pl.lit(len(cut), dtype=pl.Int64).alias("cut_size"),
         pl.lit(CUT_SEPARATOR.join(cut)).alias("cut"),
         *[
-            _text(d, cells.schema[d]) if d in cut else pl.lit(None, dtype=pl.String).alias(d)
+            _text(d, schema[d]) if d in cut else pl.lit(None, dtype=pl.String).alias(d)
             for d in dims
         ],
         pl.col("rows"),
