@@ -500,7 +500,7 @@ def test_finest_grain_aggregates_distinct_combinations() -> None:
             "d": [2] * 4,
         }
     )
-    result = finest_grain(df.lazy(), ("a", "b"), "n", "d", "zero").sort("a", "b", nulls_last=True)
+    result = finest_grain(df.lazy(), ("a", "b"), "n", "d").sort("a", "b", nulls_last=True)
     assert result.columns == ["a", "b", "rows", "numerator", "denominator"]
     assert result.rows() == [
         ("x", "p", 2, 1.0, 4.0),

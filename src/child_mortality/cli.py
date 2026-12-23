@@ -105,8 +105,8 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
         "--on-invalid",
         choices=get_args(OnInvalid.__value__),
         default="error",
-        help="NaN or infinite measure (cd-ceb: negative count, or more died than born): fail, "
-        "drop the row or keep it and warn (default: %(default)s)",
+        help="NaN or infinite measure (cd-ceb: also a negative count, or more died than born): "
+        "fail, drop the row or keep it and warn (default: %(default)s)",
     )
     parser.add_argument(
         "--report", action="store_true", help="print a data-quality summary to stderr"

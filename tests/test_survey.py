@@ -162,7 +162,7 @@ def test_drop_and_zero_count_every_woman_with_an_unknown_count(
     # (NA, NA, NA) and (4, NA, 1): a null death count alone also counts
     assert [r.getMessage() for r in caplog.records] == [
         f"null_measures={policy!r}: 2 rows have a null measure",
-        "1 woman has no matching household (first at row 4); kept with missing household values",
+        "1 woman has no matching household (first at row 4); their household values are missing",
     ]
 
 
@@ -261,6 +261,15 @@ def test_a_repeated_header_is_named(tmp_path: Path, text: str, repeated: str) ->
     with pytest.raises(ValueError, match=f"repeats the column name {repeated}$") as error:
         read_strings(path)
     assert len(str(error.value).splitlines()) == 1
+
+
+def test_a_repeated_header_is_read_from_the_named_file(tmp_path: Path) -> None:
+    """The name is not a pattern for the second read either (it would match data1.csv)."""
+    (tmp_path / "data1.csv").write_text("b,b\n1,2\n", encoding="utf-8")
+    path = tmp_path / "data[1].csv"
+    path.write_text("a,a\n1,2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"repeats the column name 'a'$"):
+        read_strings(path)
 
 
 @pytest.mark.parametrize(

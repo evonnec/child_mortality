@@ -51,13 +51,22 @@ def test_the_error_names_every_column_its_count_and_first_row() -> None:
     )
 
 
+def test_a_column_that_is_both_measures_is_named_once() -> None:
+    frame = pl.DataFrame({"g": ["x"] * 3, "n": [1.0, NAN, None]})
+    with pytest.raises(ValueError, match=r"^column 'n' is null in 1 row \(first at row 3\); set"):
+        ratio_cube(frame, ["g"], "n", "n")
+    with pytest.raises(
+        ValueError, match=r"^column 'n' is NaN .* in 1 row \(first at row 2\); clean"
+    ):
+        ratio_cube(frame, ["g"], "n", "n", null_measures="drop")
+
+
 def test_drop_leaves_the_whole_row_out(caplog: pytest.LogCaptureFixture) -> None:
     frame = pl.DataFrame({"g": ["x"] * 3, "n": [1.0, NAN, 2.0], "d": [2.0, 5.0, INF]})
     assert sums(ratio_cube(frame, ["g"], "n", "d", on_invalid="drop")) == (1, 1.0, 2.0)
     assert messages(caplog) == [
-        "on_invalid='drop': leaving out 2 rows with an invalid value; "
-        "column 'n' is NaN or infinite in 1 row (first at row 2); "
-        "column 'd' is NaN or infinite in 1 row (first at row 3)"
+        "on_invalid='drop': column 'n' is NaN or infinite in 1 row (first at row 2); "
+        "column 'd' is NaN or infinite in 1 row (first at row 3); leaving out 2 rows"
     ]
 
 
@@ -67,8 +76,8 @@ def test_warn_keeps_the_values(caplog: pytest.LogCaptureFixture) -> None:
     assert str(cube["ratio"].to_list()) == "[nan, 0.25]"
     assert cube["rows"].to_list() == [2, 1]
     assert messages(caplog) == [
-        "on_invalid='warn': keeping 1 row with an invalid value; "
-        "column 'n' is NaN or infinite in 1 row (first at row 2)"
+        "on_invalid='warn': column 'n' is NaN or infinite in 1 row (first at row 2); "
+        "keeping 1 row as read"
     ]
 
 
@@ -114,10 +123,10 @@ MIXED = [(1.0, 4.0), (None, 4.0), (NAN, 4.0), (None, INF)]
 @pytest.mark.parametrize(
     ("null_measures", "on_invalid", "expected", "dropped", "warned"),
     [
-        ("drop", "drop", (1, 1.0, 4.0), 3, None),
-        ("drop", "warn", (2, NAN, 8.0), 2, "keeping 1 row with"),
-        ("zero", "drop", (2, 1.0, 8.0), 2, "leaving out 2 rows"),
-        ("zero", "warn", (4, NAN, INF), 0, "keeping 2 rows with"),
+        ("drop", "drop", (1, 1.0, 4.0), (2, 2, 3), "leaving out 2 rows"),
+        ("drop", "warn", (2, NAN, 8.0), (2, 0, 2), "keeping 1 row as read"),
+        ("zero", "drop", (2, 1.0, 8.0), (0, 2, 2), "leaving out 2 rows"),
+        ("zero", "warn", (4, NAN, INF), (0, 0, 0), "keeping 2 rows as read"),
     ],
 )
 def test_nulls_and_invalid_values_together(
@@ -125,8 +134,8 @@ def test_nulls_and_invalid_values_together(
     null_measures: NullMeasures,
     on_invalid: OnInvalid,
     expected: tuple[int, float, float],
-    dropped: int,
-    warned: str | None,
+    dropped: tuple[int, int, int],
+    warned: str,
 ) -> None:
     """A row that is null and invalid is counted as both and dropped once."""
     num, den = zip(*MIXED, strict=True)
@@ -137,12 +146,17 @@ def test_nulls_and_invalid_values_together(
         )
     assert str(sums(cube)) == str(expected)
     info = messages(caplog, logging.INFO)
-    assert info[-2:] == ["invalid rows: 2", f"dropped rows: {dropped}"]
-    said = [m for m in messages(caplog) if m.startswith("on_invalid")]
-    if warned is None:
-        assert said[0].startswith("on_invalid='drop': leaving out 2 rows")
-    else:
-        assert warned in said[0]
+    assert info[-4:] == [
+        "invalid rows: 2",
+        f"dropped by null_measures: {dropped[0]}",
+        f"dropped by on_invalid: {dropped[1]}",
+        f"dropped rows: {dropped[2]}",
+    ]
+    assert messages(caplog) == [
+        f"null_measures={null_measures!r}: 2 rows have a null measure",
+        f"on_invalid={on_invalid!r}: column 'n' is NaN or infinite in 1 row (first at row 3); "
+        f"column 'd' is NaN or infinite in 1 row (first at row 4); {warned}",
+    ]
 
 
 def test_warn_says_nothing_when_every_invalid_row_is_dropped_as_null(
@@ -172,6 +186,56 @@ def test_each_count_rule(tmp_path: Path, counts: tuple[str, str, str], problem: 
         with pytest.raises(ValueError) as error:
             cd_ceb_cube(women, households, dimensions=[AGE], null_measures=null_measures)
         assert str(error.value) == f"{problem} in 1 row (first at row 2){TAIL}"
+
+
+@pytest.mark.parametrize("name", [BORN, SONS, DAUGHTERS])
+@pytest.mark.parametrize("token", ["NaN", "nan", "inf", "1e999"])
+def test_a_non_finite_count_follows_on_invalid(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, token: str
+) -> None:
+    """It cannot be an Int64, but it is an invalid value and not a failed load."""
+    counts = [token if name == column else "1" for column in (BORN, SONS, DAUGHTERS)]
+    paths = survey_files(tmp_path, ("3", "1", "1"), (counts[0], counts[1], counts[2]))
+    argv = ["cd-ceb", "--women", str(paths[0]), "--households", str(paths[1]), "-d", AGE]
+    problem = f"column {name!r} is NaN or infinite in 1 row (first at row 2)"
+    assert main(argv) == 2
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"child-mortality: error: {problem}")
+    assert line.endswith(f"{TAIL} (a NaN makes the ratio of its cells NaN)")
+    assert main([*argv, "--on-invalid", "drop"]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines()[1:] == ["1,Age in 5-year groups,30-34,1,2.0,3.0,0.6666666666666666"]
+    assert err.endswith("leaving out 1 row\n")
+    assert main([*argv, "--on-invalid", "warn"]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines()[1].startswith("1,Age in 5-year groups,30-34,2,")
+    assert err.endswith("keeping 1 row as read\n")
+
+
+def test_a_nan_count_breaks_only_its_own_rule(tmp_path: Path) -> None:
+    """NaN sorts above every number in polars, but it is no count to compare with the others."""
+    paths = survey_files(tmp_path, ("1", "NaN", "0"), ("NaN", "1", "1"), ("1", "NaN", "2"))
+    with pytest.raises(ValueError) as error:
+        cd_ceb_cube(*paths, dimensions=[AGE])
+    problems = str(error.value).split("; clean")[0].split("; ")
+    assert problems == [
+        f"column {BORN!r} is NaN or infinite in 1 row (first at row 2)",
+        f"column {SONS!r} is NaN or infinite in 2 rows (first at row 1)",
+        f"{SONS!r} + {DAUGHTERS!r} is more than {BORN!r} in 1 row (first at row 3)",
+    ]
+
+
+@pytest.mark.parametrize("token", ["1.5", "abc", "99999999999999999999"])
+def test_other_text_in_a_count_is_an_error_beside_a_nan_too(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], token: str
+) -> None:
+    for other in ("1", "NaN"):
+        paths = survey_files(tmp_path, (other, "0", "0"), (token, "0", "0"))
+        argv = ["cd-ceb", "--women", str(paths[0]), "--households", str(paths[1]), "-d", AGE]
+        assert main([*argv, "--on-invalid", "drop"]) == 2
+        (line,) = capsys.readouterr().err.splitlines()
+        assert BORN in line
+        assert token in line
 
 
 @pytest.mark.parametrize(
@@ -216,11 +280,22 @@ def test_unmatched_women_are_counted(tmp_path: Path, caplog: pytest.LogCaptureFi
     women, households = unmatched_files(tmp_path)
     assert cd_ceb_cube(women, households, dimensions=[AGE])["rows"].to_list() == [3]
     said = "2 women have no matching household (first at row 2)"
-    assert messages(caplog) == [f"{said}; kept with missing household values"]
+    assert messages(caplog) == [f"{said}; their household values are missing"]
     with pytest.raises(ValueError) as error:
         cd_ceb_cube(women, households, dimensions=[AGE], require_match=True)
     assert str(error.value).startswith(f"{said}; check 'Cluster number' and 'Household number'")
     assert "--require-match" in str(error.value)
+
+
+def test_a_column_named_like_the_row_index_is_ignored(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    header = (*WOMEN_HEADER, "row", "|row", "len")
+    rows = [("7", "1", "30-34", "1", "0", "0", "a", "b", "c")]
+    women = write_csv(tmp_path / "w.csv", header, rows)
+    households = write_csv(tmp_path / "h.csv", HOUSEHOLD_HEADER, [("1", "1", "Urban", "40")])
+    assert cd_ceb_cube(women, households, dimensions=[AGE]).height == 1
+    assert messages(caplog)[0].startswith("1 woman has no matching household (first at row 1)")
 
 
 def test_require_match_passes_when_every_woman_matches(
@@ -242,17 +317,20 @@ def test_report_counts_repeated_women_and_nulls(
     argv = ["cd-ceb", "--women", str(women), "--households", str(households), "-d", AGE]
     assert main([*argv, "--on-invalid", "drop", "--report"]) == 0
     lines = capsys.readouterr().err.splitlines()
-    assert lines[0].startswith("child-mortality: warning: on_invalid='drop': leaving out 2 rows")
+    assert lines[0].startswith("child-mortality: warning: on_invalid='drop': ")
+    assert lines[0].endswith("; leaving out 2 rows")
     assert lines[1:] == [
         f"child-mortality: report: {line}"
         for line in (
             "women rows: 5",
             "household rows: 1",
-            "joined rows: 3",
+            "joined rows: 5",  # before the two are dropped
             "unmatched women: 0",
             "duplicate women ids: 2",
             f"nulls in dimension {AGE!r}: 3",
             "invalid rows: 2",
+            "dropped by null_measures: 0",
+            "dropped by on_invalid: 2",
             "dropped rows: 2",
         )
     ]
@@ -273,7 +351,12 @@ def test_report_on_the_shipped_data(tmp_path: Path, caplog: pytest.LogCaptureFix
         "duplicate women ids: 0",
     ]
     assert "nulls in dimension 'Time to get to water source (minutes)': 161" in info
-    assert info[-2:] == ["invalid rows: 0", "dropped rows: 0"]
+    assert info[-4:] == [
+        "invalid rows: 0",
+        "dropped by null_measures: 0",
+        "dropped by on_invalid: 0",
+        "dropped rows: 0",
+    ]
 
 
 def test_report_says_when_women_have_no_id(
@@ -286,7 +369,9 @@ def test_report_says_when_women_have_no_id(
     assert said in messages(caplog, logging.INFO)
 
 
-def test_ratio_cube_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_ratio_cube_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
     path = write_csv(tmp_path / "f.csv", ("g", "n", "d"), [("NA", "1", "2"), ("x", "NA", "2")])
     argv = ["ratio-cube", str(path), "-d", "g", "--numerator", "n", "--denominator", "d"]
     assert main([*argv, "--null-measures", "drop", "--report"]) == 0
@@ -294,5 +379,11 @@ def test_ratio_cube_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
         "child-mortality: report: rows read: 2",
         "child-mortality: report: nulls in dimension 'g': 1",
         "child-mortality: report: invalid rows: 0",
+        "child-mortality: report: dropped by null_measures: 1",
+        "child-mortality: report: dropped by on_invalid: 0",
         "child-mortality: report: dropped rows: 1",
     ]
+    # only the flag prints the report, whatever the level the calling program logs at
+    with caplog.at_level(logging.INFO, "child_mortality"):
+        assert main([*argv, "--null-measures", "drop"]) == 0
+    assert len(capsys.readouterr().err.splitlines()) == 1

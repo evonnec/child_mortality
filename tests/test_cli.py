@@ -36,7 +36,7 @@ def generic_csv(tmp_path: Path) -> Path:
 ZERO_WARNING = (
     "child-mortality: warning: null_measures='zero': 2 rows have a null measure\n"
     "child-mortality: warning: 1 woman has no matching household (first at row 4);"
-    " kept with missing household values\n"
+    " their household values are missing\n"
 )
 
 

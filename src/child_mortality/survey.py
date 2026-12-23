@@ -13,7 +13,6 @@ from pathlib import Path
 lazy import polars as pl
 
 from child_mortality.cube import (
-    CUT_SEPARATOR,
     Check,
     Counts,
     NullMeasures,
@@ -21,6 +20,7 @@ from child_mortality.cube import (
     apply_policies,
     build_cube,
     finest_grain,
+    finite_check,
     log_row_report,
     validate_inputs,
 )
@@ -155,20 +155,34 @@ def _first_long_row(name: str) -> int | None:
     return None
 
 
-def _scan(path: StrPath, counts: Sequence[str]) -> pl.LazyFrame:
-    """Read a survey CSV: String columns, ``counts`` as Int64, index column dropped."""
-    frame = read_strings(path).select(pl.exclude(""))  # unnamed leading pandas index
-    return frame.with_columns(pl.col(counts).cast(pl.Int64))
+def _scan(path: StrPath) -> pl.LazyFrame:
+    """Read a survey CSV as String columns, without its unnamed leading pandas index."""
+    return read_strings(path).select(pl.exclude(""))
 
 
 def load_women(path: StrPath) -> pl.LazyFrame:
-    """Read the women's file; the three count columns are Int64, the rest String."""
-    return _scan(path, _WOMEN_COUNTS)
+    """Read the women's file; the three count columns are Int64, the rest String.
+
+    A count column with a NaN or infinite value is Float64, because Int64 cannot hold one and
+    ``on_invalid`` decides what it means. Any other value that is not a whole number is an error.
+    """
+    frame = _scan(path)
+    counts = []
+    for name in _WOMEN_COUNTS:
+        text = pl.col(name)
+        number = text.cast(pl.Float64, strict=False)
+        ordinary = number.is_finite().fill_null(True)  # null: missing, or text that is no number
+        # both casts to Int64 fail on "1.5" and "abc"
+        if frame.select(ordinary.all()).collect().item():
+            counts.append(text.cast(pl.Int64))
+        else:
+            counts.append(pl.coalesce(pl.when(ordinary).then(text).cast(pl.Int64), number))
+    return frame.with_columns(counts)
 
 
 def load_households(path: StrPath) -> pl.LazyFrame:
     """Read the household file; every column is String."""
-    return _scan(path, ())
+    return _scan(path)
 
 
 def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.LazyFrame:
@@ -189,23 +203,19 @@ def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.L
 
 
 def _count_checks() -> list[Check]:
-    """No count is negative, and no more children died than were born.
+    """No count is NaN, infinite or negative, and no more children died than were born.
 
-    An unknown count is left out of the comparison, so the known ones can still be too many and
-    the answer does not depend on what ``null_measures`` later makes of the unknown one.
+    An unknown count (null or NaN) is left out of the comparison, so the known ones can still be
+    too many and the answer does not depend on what ``null_measures`` later makes of a null.
     """
     born = pl.col(DENOMINATOR)
-    sons, daughters = (pl.col(name).fill_null(0) for name in _DEATH_COLUMNS)
+    sons, daughters = (pl.col(name).fill_nan(None).fill_null(0) for name in _DEATH_COLUMNS)
+    finite = [finite_check(name) for name in _WOMEN_COUNTS]
     negative = [(f"column {name!r} is negative", pl.col(name) < 0) for name in _WOMEN_COUNTS]
-    too_many = (
-        born.is_not_null()
-        & (born >= 0)
-        & (sons >= 0)
-        & (daughters >= 0)
-        & (sons > born - daughters)  # not sons + daughters, which could overflow
-    )
+    # not sons + daughters, which could overflow; a negative birth count is reported as that only
+    too_many = (born >= 0) & (sons > born - daughters)
     rule = " + ".join(map(repr, _DEATH_COLUMNS)) + f" is more than {DENOMINATOR!r}"
-    return [*negative, (rule, too_many)]
+    return [*finite, *negative, (rule, too_many)]
 
 
 def _check_matches(women: pl.LazyFrame, households: pl.LazyFrame, require_match: bool) -> int:
@@ -214,11 +224,11 @@ def _check_matches(women: pl.LazyFrame, households: pl.LazyFrame, require_match:
     Raises:
         ValueError: if there are any and ``require_match``.
     """
-    row = f"{CUT_SEPARATOR}row"  # no CSV column the join or the cube reads can be called this
     count, first = (
-        women.with_row_index(row, offset=1)
+        women.select(JOIN_KEYS)
+        .with_row_index("row", offset=1)
         .join(households.select(JOIN_KEYS), on=list(JOIN_KEYS), how="anti")
-        .select(pl.len(), pl.col(row).min())
+        .select(pl.len(), pl.col("row").min())
         .collect()
         .row(0)
     )
@@ -231,7 +241,7 @@ def _check_matches(women: pl.LazyFrame, households: pl.LazyFrame, require_match:
             f"{message}; check {' and '.join(map(repr, JOIN_KEYS))} in both files, or unset"
             " require_match (CLI: --require-match) to keep them with missing household values"
         )
-    logger.warning("%s; kept with missing household values", message)
+    logger.warning("%s; their household values are missing", message)
     return int(count)
 
 
@@ -243,10 +253,11 @@ def _log_report(
     finest: pl.DataFrame,
     dims: tuple[str, ...],
 ) -> None:
-    """Log the data-quality summary at INFO."""
+    """Log the data-quality summary at INFO; ``women`` are all of them, before any is dropped."""
+    joined = women.join(households.select(JOIN_KEYS), on=list(JOIN_KEYS), how="left")
     logger.info("women rows: %s", f"{counts.rows:,}")
     logger.info("household rows: %s", f"{households.select(pl.len()).collect().item():,}")
-    logger.info("joined rows: %s", f"{finest['rows'].sum():,}")
+    logger.info("joined rows: %s", f"{joined.select(pl.len()).collect().item():,}")
     logger.info("unmatched women: %s", f"{unmatched:,}")
     if WOMAN_ID in women.collect_schema():
         known = pl.col(WOMAN_ID).drop_nulls()
@@ -275,9 +286,9 @@ def cd_ceb_cube(
     appears in that file and its row there, ``"drop"`` and ``"zero"`` log every woman with an
     unknown count, and under ``"zero"`` each unknown count is 0 on its own.
 
-    ``on_invalid`` says what a negative count, or more children died than born, means; it is
-    applied with ``null_measures``, to the same file. ``"error"`` (default) raises, ``"drop"``
-    leaves the woman out, ``"warn"`` keeps her values as they are.
+    ``on_invalid`` says what a NaN, infinite or negative count, or more children died than born,
+    means; it is applied with ``null_measures``, to the same file. ``"error"`` (default) raises,
+    ``"drop"`` leaves the woman out, ``"warn"`` keeps her values as they are.
 
     Women without a matching household keep missing household values and are logged at WARNING;
     with ``require_match`` they are an error. A data-quality summary is logged at INFO.
