@@ -31,6 +31,12 @@ def read_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def household_column(name: str) -> list[str]:
+    """The household file's raw ``name`` value for each woman, in the women's file order."""
+    values = {tuple(row[k] for k in JOIN_KEYS): row[name] for row in read_rows(HOUSEHOLDS)}
+    return [values[tuple(row[k] for k in JOIN_KEYS)] for row in read_rows(WOMEN)]
+
+
 def count(value: str) -> int:
     return 0 if value in ("NA", "") else int(value)
 
@@ -78,6 +84,9 @@ def test_documented_missing_value_counts() -> None:
     assert sum(1 for r in households if r[water] == "") == 121
     assert sum(1 for r in households if r[water] == "NA") == 9
     assert load_households(HOUSEHOLDS).collect()[water].null_count() == 130
+    by_woman = household_column(water)
+    assert by_woman.count("") == 148
+    assert by_woman.count("NA") == 13
 
 
 def test_overall_cd_ceb(cube3: pl.DataFrame) -> None:
@@ -124,10 +133,29 @@ def test_min_rows_invariant_on_real_data(cube3: pl.DataFrame) -> None:
     assert cd_ceb_cube(WOMEN, HOUSEHOLDS, max_dims=3, min_rows=8349).is_empty()
 
 
-def test_na_household_values_are_missing_cells(cube3: pl.DataFrame) -> None:
-    toilet = cube3.filter(pl.col("cut") == "Type of toilet facility")
-    assert toilet["Type of toilet facility"].null_count() <= 1
-    assert toilet["rows"].sum() == 8348
+@pytest.mark.parametrize(
+    ("dimension", "women_missing"),
+    [("Type of toilet facility", 11), ("Time to get to water source (minutes)", 161)],
+)
+def test_na_household_values_are_missing_cells(
+    cube3: pl.DataFrame, dimension: str, women_missing: int
+) -> None:
+    missing = [
+        woman
+        for woman, value in zip(read_rows(WOMEN), household_column(dimension), strict=True)
+        if value in ("NA", "")
+    ]
+    died = sum(
+        count(r["Sons who have died"]) + count(r["Daughters who have died"]) for r in missing
+    )
+    born = sum(count(r[DENOMINATOR]) for r in missing)
+    assert len(missing) == women_missing
+
+    cells = cube3.filter(pl.col("cut") == dimension)
+    cell = cells.filter(pl.col(dimension).is_null())
+    assert cell.select("rows", "numerator", "denominator").rows() == [(women_missing, died, born)]
+    assert ratio_matches(cell["ratio"].item(), died / born)
+    assert cells["rows"].sum() == 8348
 
 
 def test_problem_1_is_every_subset_of_the_first_k_dimensions(
