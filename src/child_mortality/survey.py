@@ -1,5 +1,6 @@
 """Under-5 mortality proxy from household surveys: CD/CEB = children died / children ever born."""
 
+import contextlib
 import csv
 import errno
 import os
@@ -47,12 +48,8 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
     if Path(name).is_dir():  # polars would read and concatenate every file in it
         raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), name)
     try:
-        frame = pl.scan_csv(
-            name,
-            infer_schema=False,
-            null_values=list(NA_VALUES),
-            glob=False,  # "data[1].csv" is a file name, not a pattern matching "data1.csv"
-        ).collect()
+        frame = _parse(name)
+        _check_last_field(name)
     except pl.exceptions.ComputeError as exc:
         if "found more fields than defined" not in str(exc):
             raise
@@ -62,6 +59,29 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
             f"{name}: {subject} has more fields than the header (perhaps an unquoted comma)"
         ) from exc
     return frame.lazy()
+
+
+def _parse(source: str | bytes) -> pl.DataFrame:
+    return pl.scan_csv(
+        source,
+        infer_schema=False,
+        null_values=list(NA_VALUES),
+        glob=False,  # "data[1].csv" is a file name, not a pattern matching "data1.csv"
+    ).collect()
+
+
+def _check_last_field(name: str) -> None:
+    """Raise polars' own error if the file ends in a surplus empty field and no newline.
+
+    polars misses that one field, and so accepts the shifted values before it. It is found by
+    parsing the file again with the newline added, which only a file ending in a comma needs.
+    """
+    # OSError: a URL, or compressed data whose last byte happens to be a comma
+    with contextlib.suppress(OSError), Path(name).open("rb") as file:
+        file.seek(-1, os.SEEK_END)
+        if file.read() == b",":
+            file.seek(0)
+            _parse(file.read() + b"\n")
 
 
 def _first_long_row(name: str) -> int | None:

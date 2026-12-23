@@ -12,7 +12,9 @@ import random
 import re
 import sys
 import tracemalloc
+from compression import zstd
 from errno import EISDIR
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -184,15 +186,31 @@ def test_surplus_field_is_an_error_when_columns_are_not_requested(
     ("content", "row"),
     [
         (b'a,b,num,den\n"p\nq",u,1,2\nx,p,1,2,3\n', 2),  # a quoted newline is not a new row
-        (b"\xef\xbb\xbfa,b,num,den\r\nx,p,1,2\r\nx,p,1,2,3\r\n", 2),  # BOM and CRLF
+        (b'\xef\xbb\xbf"a",b,num,den\r\nx,p,1,2\r\nx,p,1,2,3\r\n', 2),  # BOM and CRLF
+        (b"a,b,num,den\nx,p\n\nx,p,1,2,3\n", 3),  # short and blank rows count, and are allowed
         (b"a,b,num,den\nx,p,1,2,\n", 1),  # a trailing comma is one more, empty, field
+        (b"a,b,num,den\nx,p,1,2\ny,lake,5,2,", 2),  # polars accepts it before the end of the file
+        (b'a,b,num,den\n"a""b",p,1,2,', None),
         # the row is left out where the csv module might split the file differently from polars
         (b'a,b,num,den\nx,5",1,2\nx,p,1,2,3\n', None),  # stray quote
+        (b'a,b,num,den\nx,p,1,2,"3', None),  # unclosed quote
         (b"a,b,num,den\nx,5\r,1,2\nx,p,1,2,3\n", None),  # bare carriage return
         (b"\na,b,num,den\nx,p,1,2,3\n", None),  # blank line above the header
         (gzip.compress(b"a,b,num,den\nx,p,1,2,3\n"), None),  # polars unzips, csv cannot
     ],
-    ids=["quoted newline", "bom crlf", "trailing comma", "quote", "cr", "blank", "gzip"],
+    ids=[
+        "quoted newline",
+        "bom crlf",
+        "short and blank",
+        "trailing comma",
+        "final comma",
+        "final comma and a quote",
+        "quote",
+        "unclosed quote",
+        "cr",
+        "blank",
+        "gzip",
+    ],
 )
 def test_surplus_field_row_number(tmp_path: Path, content: bytes, row: int | None) -> None:
     path = tmp_path / "r.csv"
@@ -200,6 +218,21 @@ def test_surplus_field_row_number(tmp_path: Path, content: bytes, row: int | Non
     with pytest.raises(ValueError, match="more fields than the header") as caught:
         read_generic(path, "num", "den")
     assert str(caught.value) == long_row_error(path, row)
+
+
+def test_final_comma_before_an_empty_last_column_is_not_a_surplus_field(tmp_path: Path) -> None:
+    path = write_text(tmp_path / "end.csv", "a,b,num,den\nx,p,1,2\nx,p,1,")
+    assert read_generic(path, "num", "den").collect()["den"].to_list() == [2.0, None]
+
+
+def test_compressed_data_ending_in_a_comma_byte_is_read(tmp_path: Path) -> None:
+    """The last byte is not text here; adding a newline to it would break the zstd stream."""
+    checksum: dict[int, int] = {zstd.CompressionParameter.checksum_flag: 1}
+    texts = (f"a,b,num,den\nx,p,{n},2\n".encode() for n in count())
+    files = (zstd.compress(text, options=checksum) for text in texts)
+    path = tmp_path / "z.csv"
+    path.write_bytes(next(data for data in files if data.endswith(b",")))
+    assert read_generic(path, "num", "den").collect()["den"].to_list() == [2.0]
 
 
 def test_row_search_finds_nothing_in_a_well_formed_file(tmp_path: Path) -> None:
