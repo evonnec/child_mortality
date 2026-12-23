@@ -32,7 +32,7 @@ _WOMEN_COUNTS = (DENOMINATOR, *_DEATH_COLUMNS)
 
 
 def read_strings(path: StrPath) -> pl.LazyFrame:
-    """Read a CSV with every column as String, NA and empty as null.
+    """Read the named CSV with every column as String, NA and empty as null.
 
     The whole file is parsed here: reading only the columns a query needs would skip polars'
     check for surplus fields, and the shifted values would be summed.
@@ -46,6 +46,7 @@ def read_strings(path: StrPath) -> pl.LazyFrame:
             name,
             infer_schema=False,
             null_values=list(NA_VALUES),
+            glob=False,  # "data[1].csv" is a file name, not a pattern matching "data1.csv"
         ).collect()
     except pl.exceptions.ComputeError as exc:
         if "found more fields than defined" not in str(exc):

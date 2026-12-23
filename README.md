@@ -67,7 +67,8 @@ problem 1 (every cut of the first k dimensions), pass those k dimensions with `-
 
 Any CSV works with `ratio-cube`. `-d` is repeatable; `--numerator` and `--denominator` name the
 measure columns; every other column is read as a string, and `NA` or empty values are null. A row
-with more fields than the header (often an unquoted comma in a value) is an error. For example, the share of
+with more fields than the header (often an unquoted comma in a value) is an error. A file name is
+taken as it is written: `*`, `?` and `[...]` in it are not patterns. For example, the share of
 household members who are children under 5, cut by residence, electricity and radio, keeping only cells with at least 50 households:
 
 ```sh
@@ -118,7 +119,8 @@ df = pl.DataFrame(
 cube = ratio_cube(df, ["region", "channel"], numerator="refunds", denominator="orders")
 ```
 
-`cd_ceb_cube`, `load_women` and `load_households` parse the whole file when called. They raise `ValueError` if a row has more fields than the header.
+`cd_ceb_cube`, `load_women` and `load_households` parse the whole file when called. They read the
+named file (no glob patterns) and raise `ValueError` if a row has more fields than the header.
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
 null_measures="error")` raises

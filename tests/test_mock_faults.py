@@ -199,6 +199,55 @@ def test_other_parse_errors_are_not_reported_as_long_rows(tmp_path: Path) -> Non
         read_generic(path, "num", "den")
 
 
+# --- file names with glob characters ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sibling", [False, True], ids=["alone", "with a matching sibling"])
+def test_ratio_cube_reads_a_bracketed_file_name_literally(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], sibling: bool
+) -> None:
+    path = write_text(tmp_path / "data[1].csv", csv_text(RC_HEADER, [("REAL", "p", "7", "7")]))
+    if sibling:
+        write_text(tmp_path / "data1.csv", csv_text(RC_HEADER, [("other", "p", "1", "2")]))
+    argv = ["ratio-cube", str(path), "-d", "a", "--numerator", "num", "--denominator", "den"]
+    assert main(argv) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == ["1,a,REAL,1,7.0,7.0,1.0"]
+
+
+@pytest.mark.parametrize("sibling", [False, True], ids=["alone", "with a matching sibling"])
+def test_cd_ceb_reads_bracketed_file_names_literally(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], sibling: bool
+) -> None:
+    women = write_indexed_csv(
+        tmp_path / "w[1].csv", WOMEN_HEADER, [("1", "1", "20-24", "4", "1", "0")]
+    )
+    houses = write_indexed_csv(tmp_path / "h[1].csv", HOUSEHOLD_HEADER, [("1", "1", "REAL", "40")])
+    if sibling:
+        write_indexed_csv(tmp_path / "w1.csv", WOMEN_HEADER, [("1", "1", "20-24", "9", "9", "0")])
+        write_indexed_csv(tmp_path / "h1.csv", HOUSEHOLD_HEADER, [("1", "1", "other", "40")])
+    argv = [
+        "cd-ceb",
+        "--women",
+        str(women),
+        "--households",
+        str(houses),
+        "-d",
+        "Type of place of residence",
+    ]
+    assert main(argv) == 0
+    out = capsys.readouterr().out.splitlines()[1:]
+    assert out == ["1,Type of place of residence,REAL,1,1.0,4.0,0.25"]
+
+
+@pytest.mark.parametrize("name", ["*.csv", "data?.csv", "data[2].csv"])
+def test_a_pattern_that_is_not_a_file_is_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    for sibling in ("data1.csv", "data2.csv"):
+        write_text(tmp_path / sibling, csv_text(RC_HEADER, [("x", "p", "1", "2")]))
+    assert_clean_failure(capsys, main(ratio_argv(tmp_path / name)))
+
+
 @pytest.mark.parametrize("bad", ["abc", "1,5", "0x10", "1e", "--3"])
 def test_non_numeric_measure_strings(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], bad: str
