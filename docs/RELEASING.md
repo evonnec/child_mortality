@@ -60,26 +60,45 @@ pre-releases on GitHub.
    git switch main && git pull
    uv version --short        # must print X.Y.Z
    ```
-4. Tag and push:
+4. Dry run, before there is a tag. Pushing the tag starts the real release, so this is the time
+   to find a problem:
+
+   ```sh
+   gh workflow run release.yml --ref main -f tag=vX.Y.Z -f dry_run=true
+   gh run watch
+   ```
+
+   While the tag does not exist, `verify` checks `main` as if it were tagged `vX.Y.Z` and says so
+   in the log and the job summary. Then the whole CI workflow runs on that commit. `release` and
+   `publish-pypi` must show as skipped. Always pass `--ref main`: GitHub runs the `release.yml` of
+   the branch you name, and one from before `dry_run` existed releases for real.
+5. Tag and push:
 
    ```sh
    git tag -a vX.Y.Z -m "Release vX.Y.Z"
    git push origin vX.Y.Z
    ```
-5. Watch the Release workflow (Actions tab, or `gh run watch`). It fails early if the tag is
+6. Watch the Release workflow (Actions tab, or `gh run watch`). It fails early if the tag is
    not semver, does not equal `v` plus the project version, or is not on `main`. If PyPI
    publishing is enabled, approve the pending `pypi` deployment when prompted.
 
-The workflow can also be run manually (Actions, Release, Run workflow) with the name of an
-existing tag.
+The workflow can also be run manually (Actions, Release, Run workflow, or `gh workflow run`).
+A manual run is a dry run unless `dry_run` is turned off. A dry run of an existing tag checks
+that tag. To release an existing tag by hand:
+
+```sh
+gh workflow run release.yml --ref main -f tag=vX.Y.Z -f dry_run=false
+```
 
 ## What the workflow does
 
 Four jobs run in order; a failure stops the rest.
 
-1. `verify` (`contents: read`): checks out the tag with full history. Fails if the tag is not
-   `vMAJOR.MINOR.PATCH[aN|bN|rcN]`, differs from `v` + `uv version --short`, or points at a commit
-   that is not an ancestor of `origin/main`. Nothing is built or installed for a bad tag.
+1. `verify` (`contents: read`): checks out `main` with full history and tags, then the tagged
+   commit (in a dry run of a tag that does not exist yet, `main`). Fails if the tag is not
+   `vMAJOR.MINOR.PATCH[aN|bN|rcN]`, differs from `v` + `uv version --short`, points at a commit
+   that is not an ancestor of `origin/main`, or, in a real run, does not exist. Nothing is built
+   or installed for a bad tag.
 2. `ci` (`contents: read`): calls `ci.yml` as a reusable workflow on the tagged commit. That is
    lint, lockfile, format and type checks, tests on Linux, macOS and Windows, tests at the lowest
    supported polars, then the build job: it builds the sdist and wheel, checks the wheel contents
@@ -87,11 +106,13 @@ Four jobs run in order; a failure stops the rest.
    the tests that need the survey files skip themselves there), installs the wheel in a fresh venv
    and runs the CLI, and uploads `dist/`. A build that fails any of this cannot be released.
 3. `release` (the only job with `contents: write`): downloads that `dist/` artifact and creates the
-   GitHub Release with generated notes and the files attached. Pre-releases are marked as such. It
-   runs no project code: no dependency install, no tests, no build.
+   GitHub Release with generated notes and the files attached. Fails if the tag no longer points at
+   the commit CI tested. Pre-releases are marked as such. It runs no project code: no dependency
+   install, no tests, no build. Skipped in a dry run.
 4. If the repository variable `PUBLISH_TO_PYPI` is `true`: `publish-pypi` waits for approval on the
    `pypi` environment, then publishes the same artifact with `pypa/gh-action-pypi-publish` using
-   trusted publishing. Nothing is rebuilt. Until you set the variable, the job is skipped.
+   trusted publishing. Nothing is rebuilt. Until you set the variable, and in every dry run, the
+   job is skipped.
 
 The uv version is pinned in `ci.yml` and `release.yml` (`UV_VERSION`; Renovate bumps both).
 
@@ -110,9 +131,9 @@ Workflow checks run only after a tag exists, so also restrict who can create tag
 
 ## Publishing to PyPI (one-time setup)
 
-The repository is currently private. GitHub Releases work for private repositories, but
-publishing to PyPI makes the package, and its source distribution, public. Check that the name
-`child-mortality` is still available on PyPI before the first upload. Publishing uses Trusted
+The repository is public, so its GitHub Releases are too. Publishing to PyPI is a separate step
+that cannot be undone: a version can be yanked, but its number can never be reused. Check that the
+name `child-mortality` is still available on PyPI before the first upload. Publishing uses Trusted
 Publishing (OIDC), so no API token is stored.
 
 1. Create a PyPI account at https://pypi.org and enable 2FA.
@@ -147,7 +168,7 @@ git push origin :refs/tags/vX.Y.Z
 gh release delete vX.Y.Z --yes   # only if a GitHub Release was created
 ```
 
-Fix the problem on `main` through a PR, then tag again from step 3 above.
+Fix the problem on `main` through a PR, then start again from step 3 above.
 
 ## Yanking a bad release
 

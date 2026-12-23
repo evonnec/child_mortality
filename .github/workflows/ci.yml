@@ -25,7 +25,9 @@ on:
         default: ""
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || inputs.ref || github.ref }}
+  # A called run (inputs.ref) gets a group of its own: release.yml already queues runs per tag, and
+  # a shared group would let a dry run of a commit cancel a waiting release of the same commit.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (inputs.ref && github.run_id) || github.ref }}
   # Cancel superseded PR runs, never a run on main.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -276,4 +278,4 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 35 # the longest a run can last, so a late PyPI approval still finds it
