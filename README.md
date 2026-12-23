@@ -121,7 +121,9 @@ cube = ratio_cube(df, ["region", "channel"], numerator="refunds", denominator="o
 ```
 
 `cd_ceb_cube`, `load_women` and `load_households` parse the whole file when called. They read the
-named file (no glob patterns) and raise `ValueError` if a row has more fields than the header.
+named file (no glob patterns) and raise `ValueError` if a row has more fields than the header. A
+`pl.scan_csv` frame of your own is not checked for that: polars skips the check when it reads only
+some of the columns, so call `.collect()` on it before passing it to `ratio_cube`.
 
 `ratio_cube(data, dimensions, numerator, denominator, *, max_dims=None, min_rows=1,
 null_measures="error")` raises
