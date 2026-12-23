@@ -157,8 +157,8 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
         "--null-measures",
         choices=get_args(NullMeasures.__value__),
         default="error",
-        help="null numerator or denominator: fail, drop the row (complete-case) or count it as 0 "
-        "(default: %(default)s)",
+        help="null numerator or denominator: fail, drop the row (complete-case) or count it as 0; "
+        "a null weight cannot be counted as 0 (default: %(default)s)",
     )
     parser.add_argument(
         "--on-invalid",

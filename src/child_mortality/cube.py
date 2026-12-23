@@ -195,10 +195,10 @@ def ratio_cube(
     intervals. A null is still its own cell, and so is NaN, written ``"NaN"``, after the intervals.
     The column must be numeric, or text that reads as numbers.
 
-    An integer measure (signed or unsigned, any width) is summed exactly, as Int64; any other
-    numeric measure (Float, Decimal) as Float64, so its sums can differ in the last digits between
-    runs. ``ratio`` is Float64. The absolute values of an integer measure, in the rows left, must
-    add up to less than 2**63, so that no sum can pass Int64.
+    Without ``weight``, an integer measure (signed or unsigned, any width) is summed exactly, as
+    Int64; any other numeric measure (Float, Decimal) as Float64, so its sums can differ in the
+    last digits between runs. ``ratio`` is Float64. The absolute values of an integer measure, in
+    the rows left, must add up to less than 2**63, so that no sum can pass Int64.
 
     ``null_measures`` says what a null numerator or denominator means. ``"error"`` (default)
     raises. ``"drop"`` leaves the whole row out of ``rows``, ``numerator`` and ``denominator``
@@ -212,12 +212,13 @@ def ratio_cube(
 
     ``weight`` names a numeric column of row weights, and ``ratio`` becomes
     ``sum(weight * numerator) / sum(weight * denominator)``. ``numerator`` and ``denominator`` are
-    then those two weighted sums, Float64, and a column ``weight_sum`` (Float64), the sum of the
-    weights of the rows counted, follows ``rows``. ``rows``, and so ``min_rows``, stay unweighted:
-    they count rows, not an effective sample size. The weight column cannot be a dimension or a
-    measure, and no dimension may then be called ``weight_sum``. A weight of 0 is allowed. A null
-    weight follows ``null_measures``, except that ``"zero"`` raises for it, and a NaN, infinite or
-    negative one follows ``on_invalid``.
+    then those two weighted sums, Float64 even for integers, and a column ``weight_sum`` (Float64),
+    the sum of the weights of the rows counted, follows ``rows``. All three can differ in the last
+    digits between runs. ``rows``, and so ``min_rows``, stay unweighted: they count rows, not an
+    effective sample size. The weight column cannot be a dimension or a measure, and no dimension
+    may then be called ``weight_sum``. A weight of 0 is allowed. A null weight follows
+    ``null_measures``, except that ``"zero"`` raises for it, and a NaN, infinite or negative one
+    follows ``on_invalid``.
 
     ``max_cuts`` and ``max_cells`` bound the cuts with a returned cell and the returned cells;
     None (default) is no limit. A cube over a limit raises instead of being returned in part.

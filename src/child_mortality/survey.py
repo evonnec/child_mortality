@@ -418,8 +418,8 @@ def cd_ceb_cube(
     say) is ordered by number; the others are ordered as strings. ``bins`` is that of
     ``ratio_cube``.
 
-    ``numerator`` and ``denominator`` are Int64. Only a NaN or infinite count that ``"warn"`` keeps
-    makes the sum that reads its column a Float64.
+    Without ``weighted``, ``numerator`` and ``denominator`` are Int64. Only a NaN or infinite count
+    that ``"warn"`` keeps makes the sum that reads its column a Float64.
 
     Women without a matching household keep missing household values and are logged at WARNING;
     with ``require_match`` they are an error. A data-quality summary is logged at INFO.
