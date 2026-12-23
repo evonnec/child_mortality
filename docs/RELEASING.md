@@ -104,9 +104,9 @@ Workflow checks run only after a tag exists, so also restrict who can create tag
 
 ## Publishing to PyPI (one-time setup)
 
-The repository is currently private. GitHub Releases work for private repositories, but
-publishing to PyPI makes the package, and its source distribution, public. Check that the name
-`child-mortality` is still available on PyPI before the first upload. Publishing uses Trusted
+The repository is public, so its GitHub Releases are too. Publishing to PyPI is a separate step
+that cannot be undone: a version can be yanked, but its number can never be reused. Check that the
+name `child-mortality` is still available on PyPI before the first upload. Publishing uses Trusted
 Publishing (OIDC), so no API token is stored.
 
 1. Create a PyPI account at https://pypi.org and enable 2FA.
