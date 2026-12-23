@@ -6,6 +6,7 @@ import errno
 import itertools
 import logging
 import os
+import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -53,7 +54,8 @@ NA_VALUES: tuple[str, ...] = ("NA", "")
 # Identifies a woman in DHS files; only used to report repeats.
 WOMAN_ID = "caseid"
 # Identifiers, never categories: NA or empty in one is missing whatever the null tokens, or two
-# women without an id would repeat it and a missing join key would match another.
+# women without an id would repeat it and a missing join key would match another. A token of digits
+# is a real number in one: with 99 for a missing answer, cluster 99 is still a cluster.
 _IDENTIFIERS = (*JOIN_KEYS, WOMAN_ID)
 
 logger = logging.getLogger(__name__)
@@ -203,9 +205,15 @@ def _first_long_row(name: str) -> int | None:
 
 def _scan(path: StrPath, null_values: Sequence[str]) -> pl.LazyFrame:
     """Read a survey CSV as String columns, without its unnamed leading pandas index."""
-    frame = read_strings(path, null_values).select(pl.exclude(""))
-    names = frame.collect_schema().names()
-    return frame.with_columns(_without(name, NA_VALUES) for name in _IDENTIFIERS if name in names)
+    tokens = _null_tokens(null_values)
+    digits = [token for token in tokens if re.fullmatch(r"[0-9][0-9.]*", token)]
+    others = [token for token in tokens if token not in digits]
+    frame = read_strings(path, others).select(pl.exclude(""))
+    missing = {
+        name: NA_VALUES if name in _IDENTIFIERS else digits
+        for name in frame.collect_schema().names()
+    }
+    return frame.with_columns(_without(name, found) for name, found in missing.items() if found)
 
 
 def not_a_number(name: str) -> tuple[pl.Expr, pl.Expr]:
@@ -237,7 +245,8 @@ def load_women(path: StrPath, *, null_values: Sequence[str] = NA_VALUES) -> pl.L
     """Read the women's file; the three count columns are Int64, the rest String.
 
     ``null_values`` are the texts read as null, as in ``read_strings``. In the join keys and
-    ``caseid``, ``NA`` and the empty field are null whatever it says.
+    ``caseid``, ``NA`` and the empty field are null whatever it says, and a token of digits
+    (``"99"``) is not: there it is a number like any other.
 
     A count column with a NaN or infinite value is Float64, because Int64 cannot hold one and
     ``on_invalid`` decides what it means. Any other value that is not a whole number is an error.

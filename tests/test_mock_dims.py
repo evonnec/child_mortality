@@ -15,7 +15,7 @@ import pytest
 
 from child_mortality.cli import main, read_generic
 from child_mortality.cube import ratio_cube
-from child_mortality.survey import cd_ceb_cube, load_households
+from child_mortality.survey import cd_ceb_cube, load_households, load_women
 from conftest import DATA_DIR, HOUSEHOLD_HEADER, WOMEN_HEADER, write_indexed_csv
 from mock_helpers import csv_text, write_text
 
@@ -274,6 +274,33 @@ def test_identifiers_are_missing_when_empty_or_na_whatever_the_tokens(
     assert cube.select(place, "rows").rows() == [(None, 2)]
     assert "unmatched women: 2" in caplog.messages
     assert "duplicate women ids: 0" in caplog.messages
+
+
+def test_a_token_of_digits_is_still_a_number_in_an_identifier(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """99 can mean a missing answer; cluster 99 and household 99 are real all the same."""
+    ids = ("Cluster number", "Household number")
+    women = write_indexed_csv(
+        tmp_path / "w.csv",
+        (*WOMEN_HEADER, "caseid"),
+        [("99", "1", "99", "2", "1", "0", "99"), ("1", "99", "20-24", "3", "0", "0", "-9")],
+    )
+    houses = write_indexed_csv(
+        tmp_path / "h.csv",
+        HOUSEHOLD_HEADER,
+        [("99", "1", "Urban", "40"), ("1", "99", "99", "50"), ("-9", "99", "Rural", "50")],
+    )
+    tokens = ["99", "-9"]
+    place = "Type of place of residence"
+    with caplog.at_level(logging.INFO, "child_mortality"):
+        cube = cd_ceb_cube(women, houses, dimensions=[AGE, place], null_values=tokens)
+    cells = cube.filter(cut=f"{AGE}|{place}").select(AGE, place, "rows").rows()
+    assert cells == [("20-24", None, 1), (None, "Urban", 1)]
+    assert "unmatched women: 0" in caplog.messages
+    assert load_women(women, null_values=tokens).collect()["caseid"].to_list() == ["99", None]
+    keys = load_households(houses, null_values=tokens).select(ids).collect().rows()
+    assert keys == [("99", "1"), ("1", "99"), (None, "99")]
 
 
 @pytest.mark.parametrize("bad", ["NA", ["NA", 1], None, {"region": "NA"}])

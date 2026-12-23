@@ -218,7 +218,8 @@ names the texts that mean missing instead, and replaces the default:
 
 A token is the whole field, matched with its case, quoted or not. An empty field, written as
 nothing or as `""`, is missing only if `""` is one of the tokens; otherwise it is the empty string,
-and so are the fields a short row leaves out. The same tokens apply to every column:
+and so are the fields a short row leaves out. The same tokens apply to every column (for
+identifiers, see the last point):
 
 * In a dimension, a value that is not a token is a cell of its own and is not counted as a null by
   `--report`. A column of numbers that holds one (`NA` kept, say) is ordered as strings, and it
@@ -226,7 +227,8 @@ and so are the fields a short row leaves out. The same tokens apply to every col
 * In a measure or a count column, anything that is neither a number nor a token is an error
   naming the column and the first row: an `NA` there stops the run once `NA` is not a token.
 * The join keys and `caseid` are identifiers, not categories: `NA` or an empty field in one is
-  always missing, so two missing keys never match.
+  always missing, so two missing keys never match. A token of digits is not missing there: with
+  `--null-value 99`, cluster 99 is still a cluster.
 
 ### Binning
 
