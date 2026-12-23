@@ -296,6 +296,8 @@ def _write_cube(cube: pl.DataFrame | Iterable[pl.DataFrame], output: Path | None
     temporary = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
     try:
         if output.suffix.lower() == ".parquet":
+            # Created here first: Python's error carries the path, polars' has it only in its text.
+            temporary.open("wb").close()
             _write_parquet(blocks, temporary)
         else:
             with temporary.open("wb") as file:

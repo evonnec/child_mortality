@@ -358,13 +358,15 @@ def test_an_unwritable_directory_is_reported_with_the_output_path(
     assert_names_only_the_output(capsys, str(target), errno.EACCES)
 
 
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
 def test_a_read_only_file_system_is_reported_with_the_output_path(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     generic_csv: Path,
     tmp_path: Path,
+    name: str,
 ) -> None:
-    target = tmp_path / "out.csv"
+    target = tmp_path / name
 
     def read_only(self: Path, *args: Any, **kwargs: Any) -> Any:
         raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(self))
@@ -375,6 +377,21 @@ def test_a_read_only_file_system_is_reported_with_the_output_path(
     code = main([*argv, "-o", str(target)])
     assert code == 2
     assert_names_only_the_output(capsys, str(target), errno.EROFS)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows limits the whole path instead")
+@pytest.mark.parametrize("name", ["out.csv", "out.parquet"])
+def test_a_name_that_is_too_long_is_reported_with_the_output_path(
+    capsys: pytest.CaptureFixture[str], generic_csv: Path, tmp_path: Path, name: str
+) -> None:
+    target = tmp_path / ("x" * 250 + name)
+    code = main(
+        ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num", "--denominator", "den",
+         "-o", str(target)]
+    )  # fmt: skip
+    assert code == 2
+    assert_names_only_the_output(capsys, str(target), errno.ENAMETOOLONG)
+    assert list(tmp_path.iterdir()) == [generic_csv]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a mode cannot make a Windows directory locked")
