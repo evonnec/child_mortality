@@ -34,6 +34,58 @@ def frames(draw: st.DrawFn) -> tuple[pl.DataFrame, list[str]]:
     return pl.DataFrame(columns), dims
 
 
+# Dimension dtypes, each with a few values so that cells repeat. The numbers and the Enum
+# categories are picked so that their order as strings differs from their own order.
+# No -0.0 and no NaN: how they group and sort is due to change (#15), and nothing here
+# should depend on today's answer.
+TYPED_VALUES: dict[str, tuple[pl.DataType, list[Any]]] = {
+    "string": (pl.String(), ["a", "b", "10", "9"]),
+    "int": (pl.Int64(), [-2, 2, 9, 10]),
+    "float": (pl.Float64(), [-1.5, 0.25, 2.0, 10.0]),
+    "boolean": (pl.Boolean(), [False, True]),
+    "enum": (pl.Enum(["z", "a", "10", "9"]), ["z", "a", "10", "9"]),
+    "categorical": (pl.Categorical(), ["z", "a", "10", "9"]),
+}
+# Tenths are inexact in binary, so truncating or narrowing them shows. Never negative: sums then
+# cannot cancel to a tiny denominator, and a sum is 0 only when every term is. Finite only.
+FLOAT_MEASURE = st.one_of(st.none(), st.integers(min_value=0, max_value=40).map(lambda n: n / 10))
+
+
+@st.composite
+def typed_frames(draw: st.DrawFn, first: str) -> tuple[pl.DataFrame, list[str]]:
+    """A small frame: 1-3 nullable dimensions, the first of dtype ``first``, and Float measures."""
+    others = draw(st.lists(st.sampled_from(sorted(TYPED_VALUES)), max_size=2))
+    kinds = [first, *others]
+    dims = DIM_NAMES[: len(kinds)]
+    n_rows = draw(st.integers(min_value=0, max_value=20))
+    columns: dict[str, pl.Series] = {}
+    for dim, kind in zip(dims, kinds, strict=True):
+        dtype, choices = TYPED_VALUES[kind]
+        values = st.one_of(st.none(), st.sampled_from(choices))
+        drawn = draw(st.lists(values, min_size=n_rows, max_size=n_rows))
+        columns[dim] = pl.Series(dim, drawn, dtype=dtype)
+    for measure in ("num", "den"):
+        drawn = draw(st.lists(FLOAT_MEASURE, min_size=n_rows, max_size=n_rows))
+        columns[measure] = pl.Series(measure, drawn, dtype=pl.Float64)
+    return pl.DataFrame(columns), dims
+
+
+@pytest.mark.parametrize("kind", sorted(TYPED_VALUES))
+@settings(PROFILE, max_examples=30)
+@given(data=st.data())
+def test_typed_dimensions_and_float_measures_match_the_oracle(
+    kind: str, data: st.DataObject
+) -> None:
+    frame, dims = data.draw(typed_frames(kind))
+    min_rows = data.draw(st.integers(min_value=1, max_value=3))
+    policy: NullMeasures = data.draw(st.sampled_from(["drop", "zero"]))
+    actual = ratio_cube(frame, dims, "num", "den", min_rows=min_rows, null_measures=policy)
+    expected = naive_cube(
+        frame.to_dicts(), dims, "num", "den", min_rows=min_rows, null_measures=policy
+    )
+    assert_matches_oracle(actual.rows(), expected, float_measures=True)
+
+
 @PROFILE
 @given(frames(), st.data())
 def test_matches_naive_oracle(case: tuple[pl.DataFrame, list[str]], data: st.DataObject) -> None:
