@@ -566,7 +566,10 @@ def apply_policies(
     left = stats["invalid"] - (stats["both"] if dropped_null else 0)
     if stats["null"]:
         logger.warning(
-            "null_measures=%r: %d rows have a null measure", null_measures, stats["null"]
+            "null_measures=%r: %d rows have a null measure%s",
+            null_measures,
+            stats["null"],
+            "" if weight is None else " or weight",
         )
     if dropped_invalid:
         logger.warning("on_invalid='drop': %s; leaving out %s", invalid, _rows(dropped_invalid))

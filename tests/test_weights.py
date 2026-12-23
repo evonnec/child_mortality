@@ -174,8 +174,9 @@ def test_a_null_weight_is_never_zero(policy: NullMeasures) -> None:
     assert "or 'zero'" not in str(error.value)
 
 
-def test_drop_leaves_a_null_weight_out() -> None:
+def test_drop_leaves_a_null_weight_out(caplog: pytest.LogCaptureFixture) -> None:
     assert sums(weighted(frame([2, None]), null_measures="drop")) == [(1, 2.0, 2.0, 20.0)]
+    assert caplog.messages == ["null_measures='drop': 1 rows have a null measure or weight"]
 
 
 def test_zero_still_counts_a_null_measure_as_zero() -> None:
@@ -295,6 +296,20 @@ def test_survey_weight_checks(tmp_path: Path, raw: str, problem: str) -> None:
     assert sums(survey_cube(paths, **options)) == [(1, 1.0, 1.0, 4.0)]
     # without weights the column is not looked at
     assert cd_ceb_cube(*paths, dimensions=[AGE])["rows"].to_list() == [2]
+
+
+def test_zero_raises_for_a_null_survey_weight(tmp_path: Path) -> None:
+    paths = survey_files(tmp_path, ("4", "1", "0", "1000000"), ("2", "NA", "0", "NA"))
+    with pytest.raises(ValueError, match=r"sample weight.* is null in 1 row.*as 0"):
+        survey_cube(paths, null_measures="zero")
+
+
+def test_weighted_births_have_no_integer_limit(tmp_path: Path) -> None:
+    half = str(5 * 10**18)  # two of them pass Int64
+    paths = survey_files(tmp_path, (half, "1", "0", "1000000"), (half, "1", "0", "1000000"))
+    with pytest.raises(ValueError, match="too large to sum exactly"):
+        cd_ceb_cube(*paths, dimensions=[AGE])
+    assert survey_cube(paths)["denominator"].to_list() == [1e19]
 
 
 def test_survey_weight_that_is_text_or_absent(tmp_path: Path) -> None:
