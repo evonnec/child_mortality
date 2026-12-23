@@ -3,8 +3,8 @@
 import logging
 import math
 from collections import Counter
-from collections.abc import Generator, Iterator, Sequence
-from itertools import combinations
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from itertools import combinations, pairwise
 from time import monotonic
 from typing import Literal, NamedTuple, get_args
 
@@ -18,6 +18,8 @@ type NullMeasures = Literal["error", "drop", "zero"]
 type OnInvalid = Literal["error", "drop", "warn"]
 # A rule for a row: what to say when it fails, naming the column, and the test that is true then.
 type Check = tuple[str, pl.Expr]
+# Ascending bin edges by dimension name; see ``ratio_cube``.
+type Bins = Mapping[str, Sequence[float]]
 
 _NULL_POLICIES = get_args(NullMeasures.__value__)
 _INVALID_POLICIES = get_args(OnInvalid.__value__)
@@ -165,6 +167,7 @@ def ratio_cube(
     on_invalid: OnInvalid = "error",
     max_cuts: int | None = None,
     max_cells: int | None = None,
+    bins: Bins | None = None,
 ) -> pl.DataFrame:
     """Compute ``sum(numerator) / sum(denominator)`` for every cell of every cut.
 
@@ -182,6 +185,11 @@ def ratio_cube(
     its declared order, False before True, dates and times by time, and strings and Categorical
     values as strings (a Categorical's own order depends on how its values were first seen). A
     String column of numbers is ordered as strings.
+
+    ``bins`` maps a dimension to strictly ascending edges and replaces its values with the interval
+    they fall in, written ``"< a"``, ``"[a, b)"`` (a included, b not) or ``">= z"`` and ordered as
+    intervals. A null is still its own cell, and so is NaN, written ``"NaN"``, after the intervals.
+    The column must be numeric, or text that reads as numbers.
 
     An integer measure (signed or unsigned, any width) is summed exactly, as Int64; any other
     numeric measure (Float, Decimal) as Float64, so its sums can differ in the last digits between
@@ -223,6 +231,7 @@ def ratio_cube(
         on_invalid=on_invalid,
         max_cuts=max_cuts,
         max_cells=max_cells,
+        bins=bins,
     )
     return collect_cube(blocks)
 
@@ -239,6 +248,7 @@ def iter_ratio_cube(
     on_invalid: OnInvalid = "error",
     max_cuts: int | None = None,
     max_cells: int | None = None,
+    bins: Bins | None = None,
 ) -> Iterator[pl.DataFrame]:
     """``ratio_cube`` one block at a time: a frame for each cut that has a cell, in output order.
 
@@ -259,6 +269,7 @@ def iter_ratio_cube(
         lazy.collect_schema(), dimensions, numerator, denominator, max_dims, min_rows
     )
     check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
+    check_bins(dimensions, bins)
     dims = tuple(dimensions)
     rows, counts = apply_policies(
         lazy,
@@ -267,7 +278,7 @@ def iter_ratio_cube(
         on_invalid,
         [finite_check(numerator), finite_check(denominator)],
     )
-    finest = finest_grain(rows, dims, numerator, denominator)
+    finest = finest_grain(rows, dims, numerator, denominator, bins)
     if logger.isEnabledFor(logging.INFO):
         logger.info("rows read: %s", f"{counts.rows:,}")
         log_row_report(logger, counts, finest, dims)
@@ -390,6 +401,37 @@ def check_limits(
             f" max_cuts={max_cuts:,}; lower max_dims (--max-dims), raise min_rows (--min-rows)"
             " or raise max_cuts (--max-cuts)"
         )
+
+
+def check_bins(dimensions: Sequence[str], bins: Bins | None) -> None:
+    """Check that ``bins`` names dimensions and gives each one strictly ascending finite edges.
+
+    Raises:
+        ValueError: if it does not.
+    """
+    for name, edges in (bins or {}).items():
+        if name not in dimensions:
+            raise ValueError(f"bins given for {name!r}, which is not one of the dimensions")
+        if not edges:
+            raise ValueError(f"no bin edges for {name!r}")
+        if not all(_is_edge(edge) for edge in edges):
+            raise ValueError(f"bin edges for {name!r} must be finite numbers, got {list(edges)}")
+        if any(low >= high for low, high in pairwise(edges)):
+            raise ValueError(
+                f"bin edges for {name!r} must be strictly ascending, got {list(edges)}"
+            )
+
+
+def _is_edge(value: object) -> bool:
+    """A number polars can compare a column with."""
+    match value:
+        case bool():
+            return False
+        case int():
+            return -_INT64_MAX <= value <= _INT64_MAX
+        case float():
+            return math.isfinite(value)
+    return False
 
 
 def require_int(name: str, value: object) -> None:
@@ -562,20 +604,28 @@ def _rows(count: int) -> str:
     return f"{count} row" if count == 1 else f"{count} rows"
 
 
-def finest_grain(data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str) -> pl.DataFrame:
+def finest_grain(
+    data: pl.LazyFrame, dims: Cut, numerator: str, denominator: str, bins: Bins | None = None
+) -> pl.DataFrame:
     """Aggregate once to every distinct dimension combination: rows, numerator, denominator.
 
     The policies for nulls and invalid values have been applied to ``data`` already. An integer
-    measure becomes Int64, any other Float64.
+    measure becomes Int64, any other Float64. A dimension in ``bins`` becomes an Enum of its
+    intervals.
+
+    Raises:
+        ValueError: if a dimension to be binned holds anything but numbers.
     """
     schema = data.collect_schema()
+    bins = bins or {}
+    _check_binnable(data, schema, list(bins))
     measures = [
         column(name).cast(pl.Int64 if schema[name].is_integer() else pl.Float64).alias(alias)
         for name, alias in ((numerator, "numerator"), (denominator, "denominator"))
     ]
     finest = (
         data.select(
-            *[_key(d, schema[d]) for d in dims],
+            *[_bin(d, schema[d], bins[d]) if d in bins else _key(d, schema[d]) for d in dims],
             *measures,
         )
         .group_by(_keys(dims))
@@ -600,6 +650,60 @@ def _key(name: str, dtype: pl.DataType) -> pl.Expr:
         value = column(name)
         return pl.when(value == 0).then(0.0).otherwise(value).alias(name)
     return column(name)
+
+
+def _is_text(dtype: pl.DataType) -> bool:
+    return dtype in (pl.String, pl.Categorical, pl.Enum, pl.Null)
+
+
+def _check_binnable(data: pl.LazyFrame, schema: pl.Schema, names: Sequence[str]) -> None:
+    """Raise unless each column in ``names`` is numeric, or text whose every value is a number."""
+    for name in names:
+        if not (schema[name].is_numeric() or _is_text(schema[name])):
+            raise ValueError(f"cannot bin dimension {name!r} of type {schema[name]}")
+    texts = [name for name in names if _is_text(schema[name])]
+    if not texts:
+        return
+    wrong = []
+    for i, name in enumerate(texts):
+        text = column(name).cast(pl.String)
+        unreadable = text.is_not_null() & text.cast(pl.Float64, strict=False).is_null()
+        wrong.append(text.filter(unreadable).first().alias(str(i)))
+    for name, value in zip(texts, data.select(wrong).collect().row(0), strict=True):
+        if value is not None:
+            raise ValueError(f"cannot bin dimension {name!r}: {value!r} is not a number")
+
+
+def _bin(name: str, dtype: pl.DataType, edges: Sequence[float]) -> pl.Expr:
+    """The interval between ``edges`` of each value of ``name``, as an Enum in interval order."""
+    value = column(name)
+    number = value
+    if _is_text(dtype):
+        number = value.cast(pl.String).cast(pl.Float64, strict=False)
+    elif dtype in (pl.Float16, pl.Float32):
+        # as written: the Float32 nearest 0.7 is below the edge 0.7
+        number = value.cast(pl.String).cast(pl.Float64)
+    ends = [_edge_text(edge) for edge in edges]
+    inner = [f"[{low}, {high})" for low, high in pairwise(ends)]
+    labels = [f"< {ends[0]}", *inner, f">= {ends[-1]}", "NaN"]
+    # how many edges the value has reached is the position of its interval
+    index = pl.sum_horizontal((number >= edge).cast(pl.UInt32) for edge in edges)
+    if _is_text(dtype) or dtype.is_float():
+        index = pl.when(number.is_nan()).then(len(labels) - 1).otherwise(index)
+    return (
+        pl.when(value.is_not_null())
+        .then(index)
+        .replace_strict(range(len(labels)), labels, return_dtype=pl.Enum(labels))
+        .alias(name)
+    )
+
+
+def _edge_text(edge: float) -> str:
+    """An edge as a label shows it: 15.0 is written 15."""
+    if isinstance(edge, int):
+        return str(int(edge))
+    number = float(edge)
+    return str(int(number)) if number.is_integer() and abs(number) < 2**53 else repr(number)
 
 
 def _text(name: str, dtype: pl.DataType) -> pl.Expr:
