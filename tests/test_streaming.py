@@ -297,7 +297,7 @@ def test_a_second_interrupt_in_the_clean_up_still_removes_the_file(
 def test_the_output_may_be_the_input(tmp_path: Path) -> None:
     argv = small_argv(tmp_path)  # reads in.csv, which must be read in full before it is replaced
     assert main([*argv, "-o", str(tmp_path / "in.csv")]) == 0
-    frame = table().with_columns(pl.col("num", "den").cast(pl.Float64))
+    frame = table().with_columns(pl.col("num", "den").cast(pl.Int64))
     expected = ratio_cube(frame, DIMS, "num", "den").write_csv()
     assert (tmp_path / "in.csv").read_bytes() == expected.encode()
 
