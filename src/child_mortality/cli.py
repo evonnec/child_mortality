@@ -15,7 +15,7 @@ from typing import NoReturn, get_args
 lazy import polars as pl
 
 from child_mortality import __version__
-from child_mortality.cube import NullMeasures, ratio_cube
+from child_mortality.cube import NullMeasures, column, ratio_cube
 from child_mortality.survey import (
     DIMENSIONS,
     cd_ceb_cube,
@@ -104,7 +104,8 @@ def _add_cube_options(parser: argparse.ArgumentParser) -> None:
 def read_generic(path: Path, numerator: str, denominator: str) -> pl.LazyFrame:
     """Read a CSV as String columns, except the two measures (Float64); NA and empty are null."""
     frame = read_strings(path)
-    return frame.with_columns(pl.col(numerator, denominator).cast(pl.Float64))
+    measures = dict.fromkeys((numerator, denominator))  # the same column may be named twice
+    return frame.with_columns(column(m).cast(pl.Float64) for m in measures)
 
 
 def write_cube(cube: pl.DataFrame, output: Path | None) -> None:

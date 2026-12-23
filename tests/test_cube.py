@@ -635,3 +635,48 @@ def test_oracle_ratio_tolerance_is_one_ulp_not_a_real_difference() -> None:
     assert ratio_matches(None, None)
     assert not ratio_matches(None, 0.0)
     assert not ratio_matches(0.0, None)
+
+
+# Names polars would read as a pattern: "*" as every column, "^...$" as a regular expression.
+PATTERN_NAMES = ("^a.*$", "*", "^$", "^n.*$")
+
+
+@pytest.mark.parametrize("name", PATTERN_NAMES)
+@pytest.mark.parametrize("min_rows", [1, 2])
+def test_a_dimension_named_like_a_pattern_is_that_column(name: str, min_rows: int) -> None:
+    data = {
+        name: ["x", "x", "x", "y", None],
+        "ab": ["1", "1", "2", "2", "2"],
+        "c": ["k", "k", "k", "k", "j"],
+        "n": [1, 0, 1, 1, 0],
+        "d": [2, 2, 2, 2, 2],
+    }
+    plain = {"p" if key == name else key: values for key, values in data.items()}
+    got = ratio_cube(pl.DataFrame(data), [name, "ab", "c"], "n", "d", min_rows=min_rows)
+    want = ratio_cube(pl.DataFrame(plain), ["p", "ab", "c"], "n", "d", min_rows=min_rows)
+    assert got.columns == [name if c == "p" else c for c in want.columns]
+    assert got.drop("cut").rows() == want.drop("cut").rows()
+    assert got["cut"].to_list() == [c.replace("p", name) for c in want["cut"].to_list()]
+
+
+@pytest.mark.parametrize("name", PATTERN_NAMES)
+@pytest.mark.parametrize("null_measures", ["error", "drop", "zero"])
+def test_a_measure_named_like_a_pattern_is_that_column(
+    name: str, null_measures: NullMeasures
+) -> None:
+    last = 3 if null_measures == "error" else None
+    data = pl.DataFrame({"g": ["x", "x"], name: [1, last], "n1": [100, 100], "d": [4, 4]})
+    total = 1 + (last or 0)
+    rows = 1 if null_measures == "drop" else 2
+    for numerator, denominator in ((name, "d"), ("d", name)):
+        cube = ratio_cube(data, ["g"], numerator, denominator, null_measures=null_measures)
+        sums = (total, 4 * rows) if numerator == name else (4 * rows, total)
+        assert cube.select("rows", "numerator", "denominator").row(0) == (rows, *sums)
+
+
+@pytest.mark.parametrize("name", PATTERN_NAMES)
+def test_a_missing_column_named_like_a_pattern_is_reported(name: str) -> None:
+    data = pl.DataFrame({"ab": ["x"], "n1": [1], "d": [2]})
+    for dimensions, numerator in (([name], "n1"), (["ab"], name)):
+        with pytest.raises(ValueError, match="columns not found"):
+            ratio_cube(data, dimensions, numerator, "d")

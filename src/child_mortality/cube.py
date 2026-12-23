@@ -26,6 +26,17 @@ _GROUPS = f"{CUT_SEPARATOR}groups"
 _RESERVED = ("cut_size", "cut", *_MEASURES, "ratio")
 
 
+def column(name: str) -> pl.Expr:
+    """The column called ``name``, whatever the name looks like.
+
+    ``pl.col``, and the string forms of ``select``, ``group_by``, ``sort`` and ``join``, read "*"
+    as every column and "^...$" as a regular expression, so a caller's name goes through here.
+    """
+    if name == "*" or (name.startswith("^") and name.endswith("$")):
+        return pl.selectors.by_name(name)
+    return pl.col(name)
+
+
 def ratio_cube(
     data: pl.LazyFrame | pl.DataFrame,
     dimensions: Sequence[str],
@@ -121,9 +132,9 @@ def apply_null_policy(
     # No row-index column, so no clash with a measure of that name; arg_true is 0-based.
     stats = (
         data.select(
-            *[pl.col(m).is_null().sum().alias(f"{m}.count") for m in measures],
-            *[(pl.col(m).is_null().arg_true().min() + 1).alias(f"{m}.first") for m in measures],
-            pl.any_horizontal(pl.col(*measures).is_null()).sum().alias("affected"),
+            *[column(m).is_null().sum().alias(f"{m}.count") for m in measures],
+            *[(column(m).is_null().arg_true().min() + 1).alias(f"{m}.first") for m in measures],
+            pl.any_horizontal(*[column(m).is_null() for m in measures]).sum().alias("affected"),
         )
         .collect()
         .row(0, named=True)
@@ -144,8 +155,8 @@ def apply_null_policy(
         "null_measures=%r: %d rows have a null measure", null_measures, stats["affected"]
     )
     if null_measures == "drop":
-        return data.drop_nulls(list(measures))
-    return data.with_columns(pl.col(*measures).fill_null(0))
+        return data.drop_nulls(pl.selectors.by_name(*measures))
+    return data.with_columns(column(m).fill_null(0) for m in measures)
 
 
 def _rows(count: int) -> str:
@@ -163,11 +174,11 @@ def finest_grain(
     data = apply_null_policy(data, (numerator, denominator), null_measures)
     return (
         data.select(
-            pl.col(dims).cast(pl.String),
-            pl.col(numerator).cast(pl.Float64).alias("numerator"),
-            pl.col(denominator).cast(pl.Float64).alias("denominator"),
+            *[column(d).cast(pl.String) for d in dims],
+            column(numerator).cast(pl.Float64).alias("numerator"),
+            column(denominator).cast(pl.Float64).alias("denominator"),
         )
-        .group_by(dims)
+        .group_by([column(d) for d in dims])
         .agg(
             pl.len().cast(pl.Int64).alias("rows"),
             pl.col("numerator").sum(),
@@ -182,7 +193,7 @@ def roll_up(source: pl.DataFrame, cut: Cut) -> pl.DataFrame:
 
     Also counts the rows of ``source`` in each cell: what a restriction to the cell keeps.
     """
-    return source.group_by(cut).agg(pl.col(*_MEASURES).sum(), pl.len().alias(_GROUPS))
+    return source.group_by([column(d) for d in cut]).agg(pl.col(*_MEASURES).sum(), pl.len().alias(_GROUPS))
 
 
 def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl.DataFrame:
@@ -192,7 +203,8 @@ def restrict_to_cells(source: pl.DataFrame, cut: Cut, cells: pl.DataFrame) -> pl
     everything outside them is dead weight for every cut below this one in the walk.
     """
     # nulls_equal: a missing value is a cell of its own, not an unmatched key
-    return source.join(cells.select(cut), on=cut, how="semi", nulls_equal=True)
+    on = [column(d) for d in cut]
+    return source.join(cells.select(on), on=on, how="semi", nulls_equal=True)
 
 
 def walk_cuts(
@@ -234,7 +246,8 @@ def walk_cuts(
             if children:  # no restriction for a cut whose children are all ruled out
                 # Every cut below this one adds only dims of candidate children (its sub-cut
                 # "this cut + that dim" must be frequent), so the other columns are dropped.
-                child_source = source.select(*(dims[i] for i in children), *cut, *_MEASURES)
+                kept = (*(dims[i] for i in children), *cut, *_MEASURES)
+                child_source = source.select(column(name) for name in kept)
                 # A semi-join costs about one roll-up of the source and saves each child's roll-up
                 # the rows it drops: make it only when that adds up to at least its cost.
                 dropped = source.height - cells[_GROUPS].sum()
@@ -248,7 +261,7 @@ def walk_cuts(
 
 def order_cells(cells: pl.DataFrame, cut: Cut) -> pl.DataFrame:
     """Sort a cut's cells by their values ascending, nulls last."""
-    return cells.sort(cut, nulls_last=True)
+    return cells.sort([column(d) for d in cut], nulls_last=True)
 
 
 def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
@@ -256,7 +269,7 @@ def format_cells(cells: pl.DataFrame, cut: Cut, dims: Cut) -> pl.DataFrame:
     return cells.select(
         pl.lit(len(cut), dtype=pl.Int64).alias("cut_size"),
         pl.lit(CUT_SEPARATOR.join(cut)).alias("cut"),
-        *[pl.col(d) if d in cut else pl.lit(None, dtype=pl.String).alias(d) for d in dims],
+        *[column(d) if d in cut else pl.lit(None, dtype=pl.String).alias(d) for d in dims],
         pl.col("rows"),
         pl.col("numerator"),
         pl.col("denominator"),

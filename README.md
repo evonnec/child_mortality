@@ -69,9 +69,10 @@ Any CSV works with `ratio-cube`. `-d` is repeatable; `--numerator` and `--denomi
 measure columns; every other column is read as a string, and `NA` or empty values are null. A row
 with more fields than the header (often an unquoted comma in a value) is an error, and so is a
 header that repeats a name (two unnamed columns included). A file name is taken as it is written:
-`*`, `?` and `[...]` in it are not patterns, and a directory is an error. For example, the share of
-household members who are children under 5, cut by residence, electricity and radio, keeping only
-cells with at least 50 households:
+`*`, `?` and `[...]` in it are not patterns, and a directory is an error. Column names are taken
+literally too, in the CLI and the library: a column called `*` or `^a.*$` is that one column. For
+example, the share of household members who are children under 5, cut by residence, electricity and
+radio, keeping only cells with at least 50 households:
 
 ```sh
 uv run child-mortality ratio-cube data/household.csv \

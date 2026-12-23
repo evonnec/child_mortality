@@ -675,3 +675,20 @@ def test_version_falls_back_when_not_installed(monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.undo()
         importlib.reload(child_mortality)
     assert child_mortality.__version__ == importlib.metadata.version("child-mortality")
+
+
+@pytest.mark.parametrize("name", ["^a.*$", "*"])
+def test_column_names_shaped_like_patterns_are_literal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    path = tmp_path / "regex.csv"
+    path.write_text(f"{name},ab,n,d\nx,1,1,2\ny,2,2,3\n", encoding="utf-8")
+    argv = ["ratio-cube", str(path), "-d", name, "--numerator", "n", "--denominator", "d"]
+    assert main(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"cut_size,cut,{name},rows,numerator,denominator,ratio"
+    assert [line.split(",")[2] for line in lines[1:]] == ["x", "y"]
+    as_measure = ["ratio-cube", str(path), "-d", "ab", "--numerator", name, "--denominator", name]
+    path.write_text(f"{name},ab\n1,u\n3,u\n", encoding="utf-8")
+    assert main(as_measure) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "1,ab,u,2,4.0,4.0,1.0"
