@@ -190,10 +190,10 @@ null_measures="error", on_invalid="error", max_cuts=None, max_cells=None, bins=N
 raises `ValueError` for an empty or duplicated dimension list, a dimension name containing `|` or
 equal to an output column name, missing columns, a non-numeric measure, a measure that is also a
 dimension, integer measures too large to sum (see [Output schema](#output-schema)), a `max_dims`
-or `min_rows` that is not an `int` (a float, a bool and a NumPy integer are not), `max_dims`
-outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures` or `on_invalid`, a
-`max_cuts` or `max_cells` that is neither None nor a positive integer, a cube over either limit,
-invalid `bins` (see [Binning](#binning)), an unusable `weight` (see [Weights](#weights)), or (with
+or `min_rows` that is not an `int` (a float and a bool are not, nor is a NumPy integer: convert it
+with `int()`), `max_dims` outside `1..len(dimensions)`, `min_rows < 1`, an unknown `null_measures`
+or `on_invalid`, a `max_cuts` or `max_cells` that is neither None nor a positive integer, a cube
+over either limit, invalid `bins` (see [Binning](#binning)), an unusable `weight` (see [Weights](#weights)), or (with
 the default `"error"` for each) a null or an invalid value in either measure. `cd_ceb_cube` takes
 the same `null_measures`, `on_invalid`, `max_cuts`, `max_cells` and `bins`, and
 `require_match=False` and `weighted=False`. The library has no limits unless you set them; the

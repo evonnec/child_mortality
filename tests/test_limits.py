@@ -96,6 +96,20 @@ def test_a_limit_is_a_positive_integer(name: str, value: Any) -> None:
         cube(**{name: value})
 
 
+class IndexOnly:
+    """An integer that is not an ``int``, as a NumPy integer is (NumPy is not installed here)."""
+
+    def __index__(self) -> int:
+        return 2
+
+
+@pytest.mark.parametrize("name", ["max_dims", "min_rows", "max_cuts", "max_cells"])
+def test_an_integer_of_another_type_is_refused_with_the_way_out(name: str) -> None:
+    message = f"^{name} must be a Python int, got .*IndexOnly; pass int\\(2\\) instead$"
+    with pytest.raises(ValueError, match=message):
+        cube(**{name: IndexOnly()})
+
+
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [

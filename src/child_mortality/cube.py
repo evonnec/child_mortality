@@ -5,6 +5,7 @@ Names outside ``child_mortality.__all__`` are internal and can change in any rel
 
 import logging
 import math
+import operator
 from collections import Counter
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from itertools import combinations, pairwise
@@ -468,8 +469,17 @@ def _is_edge(value: object) -> bool:
 
 def _require_int(name: str, value: object) -> None:
     """A count must be an int: a bool or a float would pass the range checks and act as one."""
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, bool):
         raise ValueError(f"{name} must be an integer, got {value!r}")
+    if isinstance(value, int):
+        return
+    try:
+        number = operator.index(value)  # type: ignore[arg-type]
+    except TypeError:
+        raise ValueError(f"{name} must be an integer, got {value!r}") from None
+    # A NumPy integer is one too, so say what is wrong with it and what to do.
+    kind = f"{type(value).__module__}.{type(value).__qualname__}"
+    raise ValueError(f"{name} must be a Python int, got {kind}; pass int({number}) instead")
 
 
 def finite_check(name: str, value: pl.Expr | None = None) -> Check:
