@@ -10,6 +10,7 @@ import pytest
 
 from child_mortality import cd_ceb_cube, iter_cd_ceb_cube, iter_ratio_cube, ratio_cube
 from child_mortality.cli import main, read_generic
+from child_mortality.cube import NullMeasures, OnInvalid
 from conftest import HOUSEHOLD_HEADER, WOMEN_HEADER, ratio_matches, write_csv
 
 MAX = 2**63 - 1
@@ -187,10 +188,55 @@ def test_cd_ceb_sums_are_int64(tmp_path: Path, min_rows: int) -> None:
 
 
 @pytest.mark.parametrize("min_rows", [1, 9])
-def test_cd_ceb_sums_a_count_read_as_float64_as_float64(tmp_path: Path, min_rows: int) -> None:
-    paths = survey(tmp_path, ("3", "1", "1"), ("NaN", "0", "0"))
-    cube = cd_ceb_cube(*paths, dimensions=[AGE], min_rows=min_rows, on_invalid="drop")
-    assert cube_types(cube) == [pl.Int64, pl.Float64, pl.Float64]
+@pytest.mark.parametrize(
+    ("woman", "null_measures", "on_invalid", "types"),
+    [
+        (("NaN", "0", "0"), "error", "warn", [pl.Int64, pl.Float64]),
+        (("3", "0", "inf"), "error", "warn", [pl.Float64, pl.Int64]),
+        (("NaN", "0", "inf"), "error", "drop", [pl.Int64, pl.Int64]),
+        (("NaN", "NA", "0"), "drop", "warn", [pl.Int64, pl.Int64]),  # left out as a null
+        (("NaN", "NA", "0"), "zero", "warn", [pl.Int64, pl.Float64]),
+    ],
+)
+def test_only_a_nan_or_infinite_count_that_is_kept_makes_a_float_sum(
+    tmp_path: Path,
+    min_rows: int,
+    woman: tuple[str, str, str],
+    null_measures: NullMeasures,
+    on_invalid: OnInvalid,
+    types: list[pl.DataType],
+) -> None:
+    cube = cd_ceb_cube(
+        *survey(tmp_path, ("3", "1", "1"), woman),
+        dimensions=[AGE],
+        min_rows=min_rows,
+        null_measures=null_measures,
+        on_invalid=on_invalid,
+    )
+    assert cube_types(cube) == [*types, pl.Float64]
+
+
+def test_a_dropped_nan_leaves_no_trace_in_the_other_counts(tmp_path: Path) -> None:
+    """Neither the rounding of Float64 nor its text form in a dimension."""
+    paths = survey(tmp_path, (str(2**53 + 1), "1", "1"), ("NaN", "NaN", "0"))
+    sons = "Sons who have died"
+    row = cd_ceb_cube(*paths, dimensions=[sons], on_invalid="drop").row(0)
+    assert row[:-1] == (1, sons, "1", 1, 2, 2**53 + 1)
+
+
+def test_a_policy_that_drops_every_woman_keeps_the_types(tmp_path: Path) -> None:
+    cube = cd_ceb_cube(*survey(tmp_path, ("NaN", "0", "0")), dimensions=[AGE], on_invalid="drop")
+    assert cube.is_empty()
+    assert cube_types(cube) == [pl.Int64, pl.Int64, pl.Float64]
+
+
+@pytest.mark.parametrize(("on_invalid", "total"), [("drop", "1.0"), ("warn", "NaN")])
+def test_the_cli_type_does_not_depend_on_the_policies(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], on_invalid: str, total: str
+) -> None:
+    """As for a Float64 column given to ``ratio_cube``."""
+    assert cli(tmp_path, [("1", "2"), ("nan", "2")], "--on-invalid", on_invalid) == 0
+    assert capsys.readouterr().out.splitlines()[1].split(",")[4] == total
 
 
 @pytest.mark.parametrize(
@@ -213,3 +259,9 @@ def test_deaths_are_limited_together_not_each_alone(tmp_path: Path) -> None:
     paths = survey(tmp_path, ("0", str(2**62), str(2**62)))
     with pytest.raises(ValueError, match="columns 'Sons who have died' and 'Daughters who"):
         cd_ceb_cube(*paths, dimensions=[AGE], on_invalid="warn")
+
+
+def test_deaths_are_not_limited_when_one_column_makes_their_sum_a_float(tmp_path: Path) -> None:
+    paths = survey(tmp_path, *[("3", str(2**62), "NaN")] * 2)
+    cube = cd_ceb_cube(*paths, dimensions=[AGE], on_invalid="warn")
+    assert cube.schema["numerator"] == pl.Float64

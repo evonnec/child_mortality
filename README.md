@@ -201,7 +201,7 @@ and so are the lines that `--verbose` prints (by `child_mortality.cube`; their r
 | --- | --- | --- |
 | A row has no more fields than the header; the header repeats no name. | every file | error |
 | The numerator and denominator columns are numeric. | `ratio_cube` | error |
-| The absolute values of an integer measure add up to less than 2<sup>63</sup> (`Sons who have died` and `Daughters who have died` together). | both | error |
+| The absolute values of an integer measure, in the rows left, add up to less than 2<sup>63</sup> (`Sons who have died` and `Daughters who have died` together). | both | error |
 | Counts are whole numbers (NaN and infinity: see below). | the women's file | error |
 | No measure is null. | both | `null_measures` |
 | No measure is NaN or infinite. | both | `on_invalid` |
@@ -240,9 +240,12 @@ One row per cell. Columns, in this order:
 An integer measure (signed or unsigned, of any width) is summed exactly, as Int64, so a sum of 73
 is written `73` in CSV. A Float or Decimal measure is summed as Float64. Each of the two measures
 has its own type, the same in every cell of a cube and in an empty one. An integer measure whose
-absolute values add up to 2<sup>63</sup> or more is an error rather than a wrapped sum. In
-`cd_ceb_cube` the counts are integers, except that a count column of the women's file holding `NaN`
-or infinity is read as floats, also when `on_invalid="drop"` leaves those rows out.
+absolute values add up to 2<sup>63</sup> or more is an error rather than a wrapped sum.
+
+The type is that of the column as given, whatever the policies leave out: a column that holds a
+`NaN` is a float column to `ratio_cube` and `ratio-cube` even if `drop` removes it. The counts of
+`cd_ceb_cube` are integers by definition, so there only a NaN or infinite count that `warn` keeps
+makes the sum that reads it Float64.
 
 Float addition depends on its order, so float sums, and the ratios from them, can differ in the last
 digits between runs; integer sums cannot. `ratio` is null only when the denominator is exactly 0: a

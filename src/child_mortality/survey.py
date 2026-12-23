@@ -7,7 +7,7 @@ import itertools
 import logging
 import os
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 lazy import polars as pl
@@ -20,6 +20,7 @@ from child_mortality.cube import (
     Tally,
     apply_policies,
     check_limits,
+    check_sum_range,
     collect_cube,
     cube_blocks,
     finest_grain,
@@ -169,18 +170,23 @@ def load_women(path: StrPath) -> pl.LazyFrame:
     A count column with a NaN or infinite value is Float64, because Int64 cannot hold one and
     ``on_invalid`` decides what it means. Any other value that is not a whole number is an error.
     """
-    frame = _scan(path)
-    counts = []
+    text = _scan(path)
+    return text.with_columns(_counts(text).values())
+
+
+def _counts(frame: pl.LazyFrame) -> dict[str, pl.Expr]:
+    """The three count columns of ``frame``, which are still text, as ``load_women`` reads them."""
+    counts = {}
     for name in _WOMEN_COUNTS:
         text = pl.col(name)
         number = text.cast(pl.Float64, strict=False)
         ordinary = number.is_finite().fill_null(True)  # null: missing, or text that is no number
         # both casts to Int64 fail on "1.5" and "abc"
         if frame.select(ordinary.all()).collect().item():
-            counts.append(text.cast(pl.Int64))
+            counts[name] = text.cast(pl.Int64)
         else:
-            counts.append(pl.coalesce(pl.when(ordinary).then(text).cast(pl.Int64), number))
-    return frame.with_columns(counts)
+            counts[name] = pl.coalesce(pl.when(ordinary).then(text).cast(pl.Int64), number)
+    return counts
 
 
 def load_households(path: StrPath) -> pl.LazyFrame:
@@ -205,16 +211,18 @@ def join_women_households(women: pl.LazyFrame, households: pl.LazyFrame) -> pl.L
     return joined.with_columns((pl.col(sons) + pl.col(daughters)).alias(NUMERATOR))
 
 
-def _count_checks() -> list[Check]:
+def _count_checks(counts: Mapping[str, pl.Expr]) -> list[Check]:
     """No count is NaN, infinite or negative, and no more children died than were born.
+
+    ``counts`` reads each count column as a number.
 
     An unknown count (null or NaN) is left out of the comparison, so the known ones can still be
     too many and the answer does not depend on what ``null_measures`` later makes of a null.
     """
-    born = pl.col(DENOMINATOR)
-    sons, daughters = (pl.col(name).fill_nan(None).fill_null(0) for name in _DEATH_COLUMNS)
-    finite = [finite_check(name) for name in _WOMEN_COUNTS]
-    negative = [(f"column {name!r} is negative", pl.col(name) < 0) for name in _WOMEN_COUNTS]
+    born = counts[DENOMINATOR]
+    sons, daughters = (counts[name].fill_nan(None).fill_null(0) for name in _DEATH_COLUMNS)
+    finite = [finite_check(name, counts[name]) for name in _WOMEN_COUNTS]
+    negative = [(f"column {name!r} is negative", counts[name] < 0) for name in _WOMEN_COUNTS]
     # not sons + daughters, which could overflow; a negative birth count is reported as that only
     too_many = (born >= 0) & (sons > born - daughters)
     rule = " + ".join(map(repr, _DEATH_COLUMNS)) + f" is more than {DENOMINATOR!r}"
@@ -295,8 +303,8 @@ def cd_ceb_cube(
     means; it is applied with ``null_measures``, to the same file. ``"error"`` (default) raises,
     ``"drop"`` leaves the woman out, ``"warn"`` keeps her values as they are.
 
-    ``numerator`` and ``denominator`` are Int64. A count column holding NaN or infinity is Float64
-    (see ``load_women``), and so is the sum that reads it.
+    ``numerator`` and ``denominator`` are Int64. Only a NaN or infinite count that ``"warn"`` keeps
+    makes the sum that reads its column a Float64.
 
     Women without a matching household keep missing household values and are logged at WARNING;
     with ``require_match`` they are an error. A data-quality summary is logged at INFO.
@@ -346,16 +354,19 @@ def iter_cd_ceb_cube(
         ValueError: as ``cd_ceb_cube``.
     """
     check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
-    everyone = load_women(women_path)
+    everyone = _scan(women_path)
     households = load_households(households_path)
-    women, counts = apply_policies(
-        everyone,
-        _WOMEN_COUNTS,
-        null_measures,
-        on_invalid,
-        _count_checks(),
-        [(DENOMINATOR,), _DEATH_COLUMNS],
+    read = _counts(everyone)
+    # Text that is no count fails here, once per column. In the many expressions of the checks it
+    # would fail several times at once, and then polars' threads can panic on stderr.
+    everyone.select(read.values()).collect()
+    kept, counts = apply_policies(
+        everyone, _WOMEN_COUNTS, null_measures, on_invalid, _count_checks(read)
     )
+    # Read as numbers again: without the women left out, a column may hold only whole numbers.
+    women = kept.with_columns(_counts(kept).values())
+    for summed in ((DENOMINATOR,), _DEATH_COLUMNS):
+        check_sum_range(women, summed)
     joined = join_women_households(women, households)
     depth = validate_inputs(
         joined.collect_schema(), dimensions, NUMERATOR, DENOMINATOR, max_dims, min_rows

@@ -177,8 +177,8 @@ def ratio_cube(
 
     An integer measure (signed or unsigned, any width) is summed exactly, as Int64; any other
     numeric measure (Float, Decimal) as Float64, so its sums can differ in the last digits between
-    runs. ``ratio`` is Float64. The absolute values of an integer measure must add up to less than
-    2**63, so that no sum can pass Int64.
+    runs. ``ratio`` is Float64. The absolute values of an integer measure, in the rows left, must
+    add up to less than 2**63, so that no sum can pass Int64.
 
     ``null_measures`` says what a null numerator or denominator means. ``"error"`` (default)
     raises. ``"drop"`` leaves the whole row out of ``rows``, ``numerator`` and ``denominator``
@@ -258,7 +258,6 @@ def iter_ratio_cube(
         null_measures,
         on_invalid,
         [finite_check(numerator), finite_check(denominator)],
-        [(numerator,), (denominator,)],
     )
     finest = finest_grain(rows, dims, numerator, denominator)
     if logger.isEnabledFor(logging.INFO):
@@ -391,10 +390,10 @@ def require_int(name: str, value: object) -> None:
         raise ValueError(f"{name} must be an integer, got {value!r}")
 
 
-def finite_check(name: str) -> Check:
-    """A measure must be finite once it is a Float64, as it is when summed."""
-    value = column(name).cast(pl.Float64)
-    return (f"column {name!r} {_NOT_FINITE}", value.is_finite().not_())
+def finite_check(name: str, value: pl.Expr | None = None) -> Check:
+    """A measure, or its ``value`` if the column is still text, must be finite as a Float64."""
+    number = (column(name) if value is None else value).cast(pl.Float64)
+    return (f"column {name!r} {_NOT_FINITE}", number.is_finite().not_())
 
 
 def apply_policies(
@@ -403,7 +402,6 @@ def apply_policies(
     null_measures: NullMeasures,
     on_invalid: OnInvalid,
     checks: Sequence[Check],
-    summed: Sequence[Cut],
 ) -> tuple[pl.LazyFrame, Counts]:
     """Apply ``null_measures`` to null measures and ``on_invalid`` to rows that fail a check.
 
@@ -412,12 +410,13 @@ def apply_policies(
     An error names each column, its number of rows and the first one, a 1-based position in
     ``data`` (for a CSV, the data row, not counting the header).
 
-    Each group in ``summed`` names the measures that are added up into one output column. The
-    integer ones are checked, in the rows left, to be small enough to sum as Int64.
+    Each integer measure must be small enough to sum as Int64 over the rows left. A measure can
+    still be text, with checks that read it as a number: then the caller converts the rows left,
+    so that their type does not depend on the rows dropped, and calls ``check_sum_range``.
 
     Raises:
-        ValueError: if a policy is unknown, or it is ``"error"`` and a row needs it, or integer
-            measures are too large to sum.
+        ValueError: if a policy is unknown, or it is ``"error"`` and a row needs it, or an integer
+            measure is too large to sum.
     """
     if null_measures not in _NULL_POLICIES:
         raise ValueError(f"null_measures must be one of {_NULL_POLICIES}, got {null_measures!r}")
@@ -486,13 +485,11 @@ def apply_policies(
     if dropped_null:
         data = data.filter(~is_null)
     elif stats["null"]:
-        data = data.with_columns(column(m).fill_null(0) for m in measures)
-    largest = {m: _magnitude(stats[f"min{i}"], stats[f"max{i}"]) for i, m in enumerate(integers)}
-    for group in summed:
-        names = [m for m in group if m in largest]
+        data = data.with_columns(column(m).fill_null(0) for m in measures)  # "0" in text
+    for i, m in enumerate(integers):
         # No sum can pass rows * the largest value, so the data is read again only if that does.
-        if stats["rows"] * sum(largest[m] for m in names) > _INT64_MAX:
-            _check_sum_range(data, names)
+        if stats["rows"] * _magnitude(stats[f"min{i}"], stats[f"max{i}"]) > _INT64_MAX:
+            check_sum_range(data, [m])
     return data, Counts(
         rows=stats["rows"],
         invalid=stats["invalid"],
@@ -507,14 +504,18 @@ def _magnitude(low: int | None, high: int | None) -> int:
     return 0 if low is None or high is None else max(-low, high)
 
 
-def _check_sum_range(data: pl.LazyFrame, names: Sequence[str]) -> None:
-    """Raise unless the absolute values of the integer columns ``names`` add up to an Int64.
+def check_sum_range(data: pl.LazyFrame, names: Sequence[str]) -> None:
+    """Raise if the columns ``names``, summed together, are integers that could pass an Int64.
 
-    Absolute values, so that no cell can pass the limit, in whatever order it is summed.
+    Their absolute values over all rows must add up to less than 2**63, which bounds the sum of
+    every cell. A sum that a Float64 column takes part in is a Float64 and cannot wrap.
 
     Raises:
         ValueError: if they do not.
     """
+    schema = data.collect_schema()
+    if not all(schema[m].is_integer() for m in names):
+        return
     ends = data.select(
         *[column(m).min().alias(f"min{i}") for i, m in enumerate(names)],
         *[column(m).max().alias(f"max{i}") for i, m in enumerate(names)],
