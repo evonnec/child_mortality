@@ -7,7 +7,9 @@ import os
 import runpy
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import IO
 
 import polars as pl
 import pytest
@@ -127,11 +129,11 @@ def test_dimension_names_may_contain_commas(
 def test_cd_ceb_defaults_to_survey_dimensions(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
-    def fake(*args: object, **kwargs: object) -> pl.DataFrame:
+    def fake(*args: object, **kwargs: object) -> Iterator[pl.DataFrame]:
         seen.update(kwargs)
-        return pl.DataFrame({"x": [1]})
+        return iter([pl.DataFrame({"x": [1]})])
 
-    monkeypatch.setattr("child_mortality.cli.cd_ceb_cube", fake)
+    monkeypatch.setattr("child_mortality.cli.iter_cd_ceb_cube", fake)
     assert main(["cd-ceb", "--women", "w.csv", "--households", "h.csv"]) == 0
     from child_mortality.survey import DIMENSIONS
 
@@ -395,7 +397,7 @@ def test_error_with_empty_message_is_still_a_clean_exit(
     def boom(*args: object, **kwargs: object) -> pl.DataFrame:
         raise ValueError
 
-    monkeypatch.setattr("child_mortality.cli.cd_ceb_cube", boom)
+    monkeypatch.setattr("child_mortality.cli.iter_cd_ceb_cube", boom)
     assert main(["cd-ceb", "--women", "w.csv", "--households", "h.csv"]) == 2
     err = capsys.readouterr().err
     assert err == "child-mortality: error: ValueError\n"
@@ -428,12 +430,16 @@ def test_failed_write_keeps_the_previous_file(
     target = tmp_path / name
     target.write_bytes(b"previous")
 
-    def fail_midway(self: pl.DataFrame, file: Path) -> None:
-        file.write_bytes(b"trunc")
+    def fail_csv(self: pl.DataFrame, file: IO[bytes], **kwargs: object) -> None:
+        file.write(b"trunc")
         raise OSError("disk full")
 
-    monkeypatch.setattr(pl.DataFrame, "write_csv", fail_midway)
-    monkeypatch.setattr(pl.DataFrame, "write_parquet", fail_midway)
+    def fail_parquet(self: pl.LazyFrame, path: Path) -> None:
+        path.write_bytes(b"trunc")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pl.DataFrame, "write_csv", fail_csv)
+    monkeypatch.setattr(pl.LazyFrame, "sink_parquet", fail_parquet)
     cube = pl.DataFrame({"x": [1]})
     with pytest.raises(OSError, match="disk full"):
         write_cube(cube, target)
@@ -450,8 +456,8 @@ def test_cli_reports_a_failed_write_and_keeps_the_previous_file(
     target = tmp_path / "out.csv"
     target.write_text("previous")
 
-    def fail_midway(self: pl.DataFrame, file: Path) -> None:
-        file.write_text("trunc")
+    def fail_midway(self: pl.DataFrame, file: IO[bytes], **kwargs: object) -> None:
+        file.write(b"trunc")
         raise OSError("disk full")
 
     monkeypatch.setattr(pl.DataFrame, "write_csv", fail_midway)
@@ -610,7 +616,7 @@ def test_whitespace_only_error_message_names_the_exception(
     def raise_blank(*args: object, **kwargs: object) -> pl.DataFrame:
         raise ValueError("   ")
 
-    monkeypatch.setattr("child_mortality.cli.ratio_cube", raise_blank)
+    monkeypatch.setattr("child_mortality.cli.iter_ratio_cube", raise_blank)
     code = main(
         ["ratio-cube", str(generic_csv), "-d", "a", "--numerator", "num", "--denominator", "den"]
     )
@@ -662,7 +668,13 @@ def test_python_dash_m_error_has_exit_code_2(tmp_path: Path) -> None:
 
 
 def test_public_exports() -> None:
-    assert set(child_mortality.__all__) == {"__version__", "cd_ceb_cube", "ratio_cube"}
+    assert set(child_mortality.__all__) == {
+        "__version__",
+        "cd_ceb_cube",
+        "iter_cd_ceb_cube",
+        "iter_ratio_cube",
+        "ratio_cube",
+    }
     assert child_mortality.ratio_cube is ratio_cube
     assert child_mortality.cd_ceb_cube is cd_ceb_cube
 

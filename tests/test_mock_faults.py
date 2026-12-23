@@ -614,7 +614,6 @@ def many_cuts_csv(tmp_path: Path) -> tuple[Path, list[str]]:
     return write_text(tmp_path / "many.csv", csv_text([*dims, "num", "den"], rows)), dims
 
 
-@pytest.mark.xfail(strict=True, reason="#9: stdout gets the whole CSV built as one Python str")
 def test_stdout_csv_is_streamed_and_byte_identical(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -651,18 +650,16 @@ def test_stdout_csv_is_streamed_and_byte_identical(
     assert peak < len(expected_bytes) / 4, (peak, len(expected_bytes))
 
 
-@pytest.mark.xfail(strict=True, reason="#9: iter_ratio_cube generator API not implemented")
 def test_iter_ratio_cube_yields_one_block_per_cut_in_output_order() -> None:
     frame = wide_table(32, ["a", "b", "c"], 0)
     dims = ["a", "b", "c"]
-    blocks = list(cube.iter_ratio_cube(frame, dims, "num", "den"))  # type: ignore[attr-defined]
+    blocks = list(cube.iter_ratio_cube(frame, dims, "num", "den"))
     expected = ratio_cube(frame, dims, "num", "den")
     assert pl.concat(blocks).equals(expected)
     assert all(block["cut"].n_unique() == 1 for block in blocks)
     assert [b["cut"][0] for b in blocks] == expected["cut"].unique(maintain_order=True).to_list()
 
 
-@pytest.mark.xfail(strict=True, reason="#9: iter_ratio_cube must be lazy (work happens per block)")
 def test_iter_ratio_cube_is_lazy() -> None:
     frame = wide_table(64, ["a", "b", "c", "d"], 0)
     dims = ["a", "b", "c", "d"]
@@ -670,7 +667,7 @@ def test_iter_ratio_cube_is_lazy() -> None:
         whole = ratio_cube(frame, dims, "num", "den")
     assert_rollups_observed(full, whole)
     with observe() as first:
-        iterator = iter(cube.iter_ratio_cube(frame, dims, "num", "den"))  # type: ignore[attr-defined]
+        iterator = iter(cube.iter_ratio_cube(frame, dims, "num", "den"))
         next(iterator)
     assert first.rollup_calls < full.rollup_calls
 

@@ -7,7 +7,7 @@ import itertools
 import logging
 import os
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 lazy import polars as pl
@@ -19,8 +19,9 @@ from child_mortality.cube import (
     OnInvalid,
     Tally,
     apply_policies,
-    build_cube,
     check_limits,
+    collect_cube,
+    cube_blocks,
     finest_grain,
     finite_check,
     log_row_report,
@@ -300,8 +301,46 @@ def cd_ceb_cube(
     ``max_cuts`` and ``max_cells`` are the limits of ``ratio_cube``. With ``min_rows == 1``, too
     many cuts are refused before either file is read.
 
+    This is the concatenation of the blocks of ``iter_cd_ceb_cube``.
+
     Raises:
         ValueError: if the arguments or the files are invalid, or a limit is passed.
+    """
+    blocks = iter_cd_ceb_cube(
+        women_path,
+        households_path,
+        dimensions=dimensions,
+        max_dims=max_dims,
+        min_rows=min_rows,
+        null_measures=null_measures,
+        on_invalid=on_invalid,
+        require_match=require_match,
+        max_cuts=max_cuts,
+        max_cells=max_cells,
+    )
+    return collect_cube(blocks, tuple(dimensions))
+
+
+def iter_cd_ceb_cube(
+    women_path: StrPath,
+    households_path: StrPath,
+    *,
+    dimensions: Sequence[str] = DIMENSIONS,
+    max_dims: int | None = None,
+    min_rows: int = 1,
+    null_measures: NullMeasures = "error",
+    on_invalid: OnInvalid = "error",
+    require_match: bool = False,
+    max_cuts: int | None = None,
+    max_cells: int | None = None,
+) -> Iterator[pl.DataFrame]:
+    """``cd_ceb_cube`` one block at a time, as ``iter_ratio_cube`` is to ``ratio_cube``.
+
+    The call itself reads, checks and joins the two files; the cube is computed as its blocks are
+    asked for.
+
+    Raises:
+        ValueError: as ``cd_ceb_cube``.
     """
     check_limits(dimensions, max_dims, min_rows, max_cuts, max_cells)
     everyone = load_women(women_path)
@@ -318,4 +357,4 @@ def cd_ceb_cube(
     finest = finest_grain(joined, dims, NUMERATOR, DENOMINATOR)
     if logger.isEnabledFor(logging.INFO):
         _log_report(everyone, households, unmatched, counts, finest, dims)
-    return build_cube(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))
+    return cube_blocks(finest, dims, depth, min_rows, Tally(max_cuts, max_cells))
